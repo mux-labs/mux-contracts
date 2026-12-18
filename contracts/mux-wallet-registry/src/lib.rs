@@ -584,6 +584,91 @@ mod tests {
 
     // ── register_wallet_with_metadata ────────────────────────────────────────
 
+    /// `register_wallet_with_metadata` must require the owner's authorisation,
+    /// overwrite an existing name and its metadata, emit `wlt_meta`, and return
+    /// the documented errors (`NotInitialized`, `TooManyWallets`).
+    #[test]
+    fn test_register_wallet_with_metadata_documented_behavior() {
+        // Owner-only auth: without the owner's authorisation the call fails.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&owner);
+        env.set_auths(&[]);
+        let name = symbol_short!("dave");
+        let wallet = Address::generate(&env);
+        let label = String::from_str(&env, "Dave");
+        let description = String::from_str(&env, "No auth");
+        assert!(
+            client
+                .try_register_wallet_with_metadata(&name, &wallet, &label, &description)
+                .is_err(),
+            "register_wallet_with_metadata must reject when owner auth is absent"
+        );
+
+        // NotInitialized when initialize was never called.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let name = symbol_short!("dave");
+        let wallet = Address::generate(&env);
+        let label = String::from_str(&env, "Dave");
+        let description = String::from_str(&env, "Uninitialised");
+        assert_eq!(
+            client.try_register_wallet_with_metadata(&name, &wallet, &label, &description),
+            Err(Ok(WalletRegistryError::NotInitialized))
+        );
+
+        // Overwrite of existing name/metadata and the wlt_meta event.
+        let (env, client, _) = setup();
+        let name = symbol_short!("dave");
+        let wallet1 = Address::generate(&env);
+        let wallet2 = Address::generate(&env);
+        let label1 = String::from_str(&env, "Dave One");
+        let desc1 = String::from_str(&env, "First");
+        let label2 = String::from_str(&env, "Dave Two");
+        let desc2 = String::from_str(&env, "Second");
+        client.register_wallet_with_metadata(&name, &wallet1, &label1, &desc1);
+        client.register_wallet_with_metadata(&name, &wallet2, &label2, &desc2);
+
+        assert_eq!(client.get_wallet(&name), wallet2);
+        let meta = client.get_metadata(&name);
+        assert_eq!(meta.label, label2);
+        assert_eq!(meta.description, desc2);
+        assert_eq!(client.list_wallets().len(), 1, "overwrite must not duplicate name");
+
+        let events = env.events().all();
+        // init + wlt_meta + wlt_meta
+        assert_eq!(events.len(), 3, "expected init + two wlt_meta events");
+        assert_eq!(topic_tag(&env, &events, 1), symbol_short!("mux_wreg"));
+        assert_eq!(topic_action(&env, &events, 1), symbol_short!("wlt_meta"));
+        let (_, _, data) = events.get(1).unwrap();
+        let (event_name, event_wallet): (soroban_sdk::Symbol, Address) =
+            FromVal::from_val(&env, &data);
+        assert_eq!(event_name, name);
+        assert_eq!(event_wallet, wallet1);
+        assert_eq!(topic_action(&env, &events, 2), symbol_short!("wlt_meta"));
+
+        // TooManyWallets once the cap is reached.
+        let (env, client, _) = setup();
+        let label = String::from_str(&env, "L");
+        let description = String::from_str(&env, "D");
+        for i in 0..MAX_WALLETS {
+            let n = Symbol::new(&env, &format!("w{}", i));
+            let w = Address::generate(&env);
+            client.register_wallet_with_metadata(&n, &w, &label, &description);
+        }
+        let extra = Symbol::new(&env, &format!("w{}", MAX_WALLETS));
+        let extra_wallet = Address::generate(&env);
+        assert_eq!(
+            client.try_register_wallet_with_metadata(&extra, &extra_wallet, &label, &description),
+            Err(Ok(WalletRegistryError::TooManyWallets))
+        );
+    }
+
     #[test]
     fn test_register_wallet_with_metadata() {
         let (env, client, _) = setup();
