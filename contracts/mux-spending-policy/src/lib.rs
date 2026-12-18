@@ -570,6 +570,53 @@ mod tests {
     }
 
     #[test]
+    fn test_check_spend_documented_behavior() {
+        // Ok within limit, Err(SpendLimitExceeded) over limit, Err(PolicyNotFound)
+        // with no policy, expired-window reset persisted, and invalid input.
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        // No policy configured yet.
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &1),
+            Err(Ok(SpendingPolicyError::PolicyNotFound))
+        );
+
+        client.set_policy(&account, &asset, &1000, &100);
+
+        // Non-positive amounts are invalid input.
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &0),
+            Err(Ok(SpendingPolicyError::InvalidInput))
+        );
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &-5),
+            Err(Ok(SpendingPolicyError::InvalidInput))
+        );
+
+        // Within limit: Ok and the spend is recorded.
+        assert!(client.try_check_spend(&account, &asset, &600).is_ok());
+        assert_eq!(client.get_policy(&account, &asset).spent, 600);
+
+        // Over limit: rejected and the spent counter is unchanged.
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &401),
+            Err(Ok(SpendingPolicyError::SpendLimitExceeded))
+        );
+        assert_eq!(client.get_policy(&account, &asset).spent, 600);
+
+        // Expired window: spent resets and the new window is persisted.
+        let before = client.get_policy(&account, &asset);
+        env.ledger()
+            .with_mut(|li| li.sequence_number = before.reset_ledger);
+        assert!(client.try_check_spend(&account, &asset, &900).is_ok());
+        let after = client.get_policy(&account, &asset);
+        assert_eq!(after.spent, 900);
+        assert!(after.reset_ledger > before.reset_ledger);
+    }
+
+    #[test]
     fn test_check_spend_no_policy() {
         let (env, client, _) = setup();
         let result = client.try_check_spend(&Address::generate(&env), &Address::generate(&env), &1);
