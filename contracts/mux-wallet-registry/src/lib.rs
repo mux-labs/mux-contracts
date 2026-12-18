@@ -683,6 +683,44 @@ mod tests {
         assert_eq!(meta.description, description);
     }
 
+    #[test]
+    fn test_get_metadata_returns_metadata_for_registered_wallet() {
+        let (env, client, _) = setup();
+        let name = symbol_short!("erin");
+        let wallet = Address::generate(&env);
+        let label = String::from_str(&env, "Erin's Wallet");
+        let description = String::from_str(&env, "Savings wallet");
+        client.register_wallet_with_metadata(&name, &wallet, &label, &description);
+
+        let meta = client.get_metadata(&name);
+        assert_eq!(meta.label, label);
+        assert_eq!(meta.description, description);
+    }
+
+    #[test]
+    fn test_get_metadata_returns_wallet_not_found_for_wallet_without_metadata() {
+        let (env, client, _) = setup();
+        let name = symbol_short!("frank");
+        let wallet = Address::generate(&env);
+        client.register_wallet(&name, &wallet);
+
+        assert_eq!(
+            client.try_get_metadata(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
+    }
+
+    #[test]
+    fn test_get_metadata_returns_wallet_not_found_for_unregistered_name() {
+        let (_env, client, _) = setup();
+        let name = symbol_short!("ghost");
+
+        assert_eq!(
+            client.try_get_metadata(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
+    }
+
     // ── Event: wlt_meta ──────────────────────────────────────────────────────
 
     #[test]
