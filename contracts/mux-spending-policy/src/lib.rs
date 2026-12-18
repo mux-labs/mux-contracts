@@ -382,6 +382,29 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin_that_may_manage_policies() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxSpendingPolicy);
+        let client = MuxSpendingPolicyClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        assert!(client.try_initialize(&admin).is_ok());
+
+        // The documented behavior: the admin address passed to `initialize`
+        // is stored and may manage policies.
+        let stored: Address = env.as_contract(&contract_id, || {
+            env.storage().instance().get(&DataKey::Admin).unwrap()
+        });
+        assert_eq!(stored, admin);
+
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+        assert!(client.try_set_policy(&account, &asset, &1000, &17280).is_ok());
+        assert_eq!(client.get_policy(&account, &asset).limit, 1000);
+    }
+
+    #[test]
     fn test_set_policy_requires_admin_auth() {
         // Deliberately omit mock_all_auths — admin.require_auth() must reject.
         let env = Env::default();
