@@ -17,6 +17,7 @@
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **mux-permissions**: Test pinning `stored_admin` to read the admin directly from instance storage.
 - **mux-wallet-registry**: Rust tests pinning `get_wallet` to return the registered address and `WalletNotFound` for unknown names.
+- **mux-wallet-registry**: Rust test pinning `initialize` to record the owner, require owner auth, and return `AlreadyInitialized` on a second call.
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),

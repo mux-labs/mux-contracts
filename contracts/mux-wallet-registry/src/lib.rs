@@ -536,6 +536,33 @@ mod tests {
         assert_eq!(client.list_wallets().len(), 0);
     }
 
+    /// `initialize` must record the owner, require the owner's authorisation,
+    /// and reject a second call with `AlreadyInitialized`.
+    #[test]
+    fn test_initialize_records_owner_requires_auth_and_rejects_second_call() {
+        // Without the owner's authorisation the call must fail.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        assert!(client.try_initialize(&owner).is_err());
+
+        // With authorisation the owner is recorded.
+        env.mock_all_auths();
+        client.initialize(&owner);
+        assert_eq!(env.auths()[0].0, owner);
+        env.as_contract(&contract_id, || {
+            let stored: Address = env.storage().instance().get(&DataKey::Owner).unwrap();
+            assert_eq!(stored, owner);
+        });
+
+        // A second call fails with AlreadyInitialized.
+        assert_eq!(
+            client.try_initialize(&owner),
+            Err(Ok(WalletRegistryError::AlreadyInitialized))
+        );
+    }
+
     // ── Event: init ──────────────────────────────────────────────────────────
 
     #[test]
