@@ -541,6 +541,39 @@ mod tests {
         assert!(unauthorized_env.events().all().is_empty());
     }
 
+    /// `register` is admin-only and fails closed: without a stored admin it
+    /// returns `NotInitialized`, and with an admin stored but no matching auth
+    /// it fails before writing storage or emitting `reg`.
+    #[test]
+    fn test_register_requires_admin_auth_fail_closed() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxRegistry);
+        let client = MuxRegistryClient::new(&env, &contract_id);
+        let name = symbol_short!("guarded");
+        let version = String::from_str(&env, "1.0.0");
+
+        // No admin stored: fail closed with NotInitialized.
+        assert_eq!(
+            client.try_register(&name, &version),
+            Err(Ok(MuxRegistryError::NotInitialized))
+        );
+        assert!(client.list_contracts().is_empty());
+        assert!(env.events().all().is_empty());
+
+        // Admin stored but caller unauthorized: rejected before any write.
+        let admin = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Admin, &admin);
+        });
+        assert!(client.try_register(&name, &version).is_err());
+        assert!(client.list_contracts().is_empty());
+        assert_eq!(
+            client.try_get_version(&name),
+            Err(Ok(MuxRegistryError::ContractNotFound))
+        );
+        assert!(env.events().all().is_empty());
+    }
+
     #[test]
     fn test_non_admin_register_fails() {
         let (env, client, _admin) = setup();
