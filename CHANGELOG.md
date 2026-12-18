@@ -16,6 +16,7 @@
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **mux-wallet-registry**: Rust tests pinning `get_metadata` behavior (metadata returned for `register_wallet_with_metadata`, `WalletNotFound` for `register_wallet`-only and unregistered names).
+- **mux-wallet-registry**: Rust tests pinning `list_wallets` behavior (empty `Vec` when uninitialised or when no wallets are registered, no authorisation required).
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),

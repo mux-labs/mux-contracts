@@ -419,6 +419,30 @@ mod tests {
         assert_eq!(client.get_wallet(&name), wallet);
     }
 
+    // ── list_wallets ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_list_wallets_uninitialized_returns_empty() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+
+        // No auth mocked: list_wallets must not require authorisation.
+        assert_eq!(client.list_wallets(), Vec::new(&env));
+    }
+
+    #[test]
+    fn test_list_wallets_no_wallets_registered_returns_empty() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&owner);
+
+        assert_eq!(client.list_wallets(), Vec::new(&env));
+    }
+
     #[test]
     fn test_upgrade_before_initialize_returns_not_initialized() {
         let env = Env::default();
