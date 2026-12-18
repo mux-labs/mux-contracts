@@ -479,6 +479,18 @@ mod tests {
         let dummy_hash = soroban_sdk::BytesN::from_array(&unauth_env, &[0; 32]);
         assert!(unauth_client.try_upgrade(&dummy_hash).is_err());
         assert!(unauth_env.events().all().is_empty());
+
+        // An uninitialized registry rejects the upgrade with `NotInitialized`.
+        let uninit_env = Env::default();
+        uninit_env.mock_all_auths();
+        let uninit_id = uninit_env.register_contract(None, MuxRegistry);
+        let uninit_client = MuxRegistryClient::new(&uninit_env, &uninit_id);
+        let uninit_hash = soroban_sdk::BytesN::from_array(&uninit_env, &[0; 32]);
+        assert_eq!(
+            uninit_client.try_upgrade(&uninit_hash),
+            Err(Ok(MuxRegistryError::NotInitialized))
+        );
+        assert!(uninit_env.events().all().is_empty());
     }
 
     /// New registrations add one name; updates replace its version without
