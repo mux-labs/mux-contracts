@@ -420,6 +420,28 @@ mod tests {
     }
 
     #[test]
+    fn test_get_wallet_returns_registered_address() {
+        let (env, client, _owner) = setup();
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        client.register_wallet(&name, &wallet);
+
+        assert_eq!(client.get_wallet(&name), wallet);
+    }
+
+    #[test]
+    fn test_get_wallet_unknown_name_returns_wallet_not_found() {
+        let (_env, client, _owner) = setup();
+        let name = symbol_short!("ghost");
+
+        assert_eq!(
+            client.try_get_wallet(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
+    }
+
+    #[test]
     fn test_upgrade_before_initialize_returns_not_initialized() {
         let env = Env::default();
         env.mock_all_auths();
