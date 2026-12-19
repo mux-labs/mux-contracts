@@ -1970,6 +1970,51 @@ mod tests {
     }
 
     #[test]
+    fn test_upgrade_documented_behavior() {
+        // Issue #1260: upgrade() is admin-only, requires initialize() first
+        // (NotInitialized otherwise), and extends the instance storage TTL.
+        use soroban_sdk::testutils::Ledger;
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+
+        // 1. Requires initialize() first.
+        let result = client.try_upgrade(&fake_hash);
+        assert_eq!(result, Err(Ok(MuxBatcherError::NotInitialized)));
+
+        // 2. Admin-only: an initialized batcher rejects upgrade without auth.
+        client.initialize(&Address::generate(&env));
+        let env_no_auth = Env::default();
+        let contract_no_auth = env_no_auth.register_contract(None, MuxBatcher);
+        let client_no_auth = MuxBatcherClient::new(&env_no_auth, &contract_no_auth);
+        let admin = Address::generate(&env_no_auth);
+        env_no_auth.as_contract(&contract_no_auth, || {
+            env_no_auth
+                .storage()
+                .instance()
+                .set(&DataKey::Admin, &admin);
+        });
+        let no_auth_hash = soroban_sdk::BytesN::from_array(&env_no_auth, &[0u8; 32]);
+        assert!(
+            client_no_auth.try_upgrade(&no_auth_hash).is_err(),
+            "upgrade must reject when admin auth is absent"
+        );
+
+        // 3. Extends the instance storage TTL.
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        client.upgrade(&fake_hash);
+        let ttl_after = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(ttl_after >= TTL_THRESHOLD);
+    }
+
+    #[test]
     fn test_upgrade_before_initialize_returns_not_initialized() {
         let env = Env::default();
         env.mock_all_auths();
