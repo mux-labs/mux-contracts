@@ -857,6 +857,84 @@ mod tests {
         );
     }
 
+    /// Issue #1275: `upgrade` must be admin-only, must preserve instance
+    /// storage (admin, roles, pending admin state) and must extend the
+    /// instance storage TTL.
+    #[test]
+    fn test_upgrade_preserves_instance_storage_and_extends_ttl() {
+        use soroban_sdk::testutils::storage::Instance as _;
+        use soroban_sdk::testutils::Ledger as _;
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        // Seed roles and pending-admin state in instance storage.
+        let user = Address::generate(&env);
+        let role = symbol_short!("operator");
+        let perm = symbol_short!("execute");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&candidate);
+
+        // Age the instance storage so the TTL extension is observable.
+        env.ledger().with_mut(|li| {
+            li.sequence_number += 1_000;
+        });
+        let ttl_before = env.as_contract(&contract_id, || {
+            env.storage().instance().get_ttl()
+        });
+
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+        assert!(client.try_upgrade(&fake_hash).is_ok());
+
+        // Instance storage preserved across the upgrade.
+        env.as_contract(&contract_id, || {
+            let stored: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::Admin)
+                .unwrap();
+            assert_eq!(stored, admin, "admin must be preserved across upgrade");
+            let members: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RoleMembers(role.clone()))
+                .unwrap();
+            assert!(members.contains(&user), "role members must be preserved");
+            let stored_perms: Vec<Symbol> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RolePermissions(role.clone()))
+                .unwrap();
+            assert!(stored_perms.contains(&perm), "role permissions must be preserved");
+            let pending: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::PendingAdmins)
+                .unwrap();
+            assert!(pending.contains(&candidate), "pending admins must be preserved");
+        });
+        assert!(client.has_permission(&user, &perm));
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // TTL extended to TTL_EXTEND_TO.
+        let ttl_after = env.as_contract(&contract_id, || {
+            env.storage().instance().get_ttl()
+        });
+        assert!(
+            ttl_after > ttl_before,
+            "upgrade must extend the instance storage TTL"
+        );
+        assert_eq!(ttl_after, TTL_EXTEND_TO);
+    }
+
     #[test]
     fn test_upgrade_before_initialize_returns_not_initialized() {
         let env = Env::default();
