@@ -456,6 +456,24 @@ mod tests {
     }
 
     #[test]
+    fn test_require_owner_demands_stored_owner_auth() {
+        let (env, client, owner) = setup();
+        let result = env.as_contract(&client.address, || MuxWalletRegistry::require_owner(&env));
+        assert_eq!(result, Ok(()));
+        // The auth requested must be the stored owner's, not any other address.
+        assert_eq!(env.auths().last().unwrap().0, owner);
+    }
+
+    #[test]
+    fn test_require_owner_fails_closed_when_uninitialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let result = env.as_contract(&contract_id, || MuxWalletRegistry::require_owner(&env));
+        assert_eq!(result, Err(WalletRegistryError::NotInitialized));
+    }
+
+    #[test]
     fn test_upgrade_requires_owner_authorization() {
         let env = Env::default();
         let contract_id = env.register_contract(None, MuxWalletRegistry);
