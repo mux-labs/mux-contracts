@@ -1854,3 +1854,122 @@ mod integration_tests {
         assert_eq!(last.1.first().unwrap(), &symbol_short!("perm_ok").into());
     }
 }
+
+// ── Documented-contract tests: create_role / check_permission_inner ─────────
+
+#[cfg(test)]
+mod documented_contract_tests {
+    use super::*;
+    use soroban_sdk::{
+        symbol_short,
+        testutils::{Address as _, Events},
+        Env, Vec,
+    };
+
+    fn setup() -> (Env, MuxPermissionsClient<'static>, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        (env, client, contract_id)
+    }
+
+    fn inner(env: &Env, contract_id: &Address, account: &Address, perm: &Symbol) -> bool {
+        env.as_contract(contract_id, || {
+            MuxPermissions::check_permission_inner(env, account, perm)
+        })
+    }
+
+    /// create_role: "Create a new role with an initial permission set."
+    #[test]
+    fn create_role_stores_initial_permission_set_with_no_members() {
+        let (env, client, contract_id) = setup();
+        let role = symbol_short!("auditor");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(symbol_short!("read"));
+        perms.push_back(symbol_short!("export"));
+
+        client.create_role(&role, &perms);
+
+        // The role exists and starts with no members.
+        assert_eq!(client.get_role_members(&role).len(), 0);
+
+        // The stored permission set is exactly the initial one.
+        let stored: Vec<Symbol> = env.as_contract(&contract_id, || {
+            env.storage()
+                .instance()
+                .get(&DataKey::RolePermissions(role.clone()))
+                .unwrap()
+        });
+        assert_eq!(stored, perms);
+
+        // A member granted the role gains exactly those permissions.
+        let user = Address::generate(&env);
+        client.grant_role(&user, &role);
+        assert!(client.has_permission(&user, &symbol_short!("read")));
+        assert!(client.has_permission(&user, &symbol_short!("export")));
+        assert!(!client.has_permission(&user, &symbol_short!("delete")));
+    }
+
+    #[test]
+    fn create_role_fails_before_initialize() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let res = client.try_create_role(&symbol_short!("r"), &Vec::new(&env));
+        assert_eq!(res, Err(Ok(MuxPermissionsError::NotInitialized)));
+    }
+
+    #[test]
+    fn create_role_requires_admin_auth() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&admin);
+        env.set_auths(&[]);
+        let res = client.try_create_role(&symbol_short!("r"), &Vec::new(&env));
+        assert!(res.is_err());
+    }
+
+    /// check_permission_inner: true iff any held role grants the permission,
+    /// and it never emits events.
+    #[test]
+    fn check_permission_inner_checks_any_role_without_emitting() {
+        let (env, client, contract_id) = setup();
+        let user = Address::generate(&env);
+
+        let mut reader: Vec<Symbol> = Vec::new(&env);
+        reader.push_back(symbol_short!("read"));
+        let mut writer: Vec<Symbol> = Vec::new(&env);
+        writer.push_back(symbol_short!("write"));
+        client.create_role(&symbol_short!("reader"), &reader);
+        client.create_role(&symbol_short!("writer"), &writer);
+
+        // No roles: denied.
+        let before = env.events().all().len();
+        assert!(!inner(&env, &contract_id, &user, &symbol_short!("read")));
+
+        client.grant_role(&user, &symbol_short!("reader"));
+        client.grant_role(&user, &symbol_short!("writer"));
+
+        let before_checks = env.events().all().len();
+        // Granted via the second role as well as the first.
+        assert!(inner(&env, &contract_id, &user, &symbol_short!("read")));
+        assert!(inner(&env, &contract_id, &user, &symbol_short!("write")));
+        // Not held through any role.
+        assert!(!inner(&env, &contract_id, &user, &symbol_short!("admin")));
+        // No events emitted by the inner check on any path.
+        assert_eq!(env.events().all().len(), before_checks);
+        let _ = before;
+
+        // After revoking a role, its permissions are no longer held.
+        client.revoke_role(&user, &symbol_short!("writer"));
+        assert!(!inner(&env, &contract_id, &user, &symbol_short!("write")));
+        assert!(inner(&env, &contract_id, &user, &symbol_short!("read")));
+    }
+}
