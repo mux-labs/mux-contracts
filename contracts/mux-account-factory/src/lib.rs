@@ -1911,6 +1911,42 @@ mod tests {
     }
 
     #[test]
+    fn test_get_account_metadata_documented_behavior() {
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let other_owner = Address::generate(&env);
+        let account_addr = Address::generate(&env);
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Test account");
+        let author = String::from_str(&env, "mux-labs");
+
+        // Returns stored metadata for the specific (owner, account_address) pair.
+        client.deploy_account_with_metadata(&owner, &account_addr, &version, &description, &author);
+        let meta = client.get_account_metadata(&owner, &account_addr);
+        assert_eq!(meta.version, version);
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+
+        // Registered via deploy_account (no metadata path) => MetadataNotFound.
+        let no_meta_account = Address::generate(&env);
+        client.deploy_account(&owner, &no_meta_account);
+        let no_meta = client.try_get_account_metadata(&owner, &no_meta_account);
+        assert_eq!(no_meta, Err(Ok(MuxAccountFactoryError::MetadataNotFound)));
+
+        // Never-registered (owner, account_address) pair => MetadataNotFound.
+        let never_registered = Address::generate(&env);
+        let missing = client.try_get_account_metadata(&owner, &never_registered);
+        assert_eq!(missing, Err(Ok(MuxAccountFactoryError::MetadataNotFound)));
+
+        // Metadata is keyed on (owner, account_address); different owner => MetadataNotFound.
+        let wrong_owner = client.try_get_account_metadata(&other_owner, &account_addr);
+        assert_eq!(
+            wrong_owner,
+            Err(Ok(MuxAccountFactoryError::MetadataNotFound))
+        );
+    }
+
+    #[test]
     fn test_get_accounts_empty_for_unknown_owner_and_needs_no_auth() {
         let (env, client) = setup();
         let owner = Address::generate(&env);
