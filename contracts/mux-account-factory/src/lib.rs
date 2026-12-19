@@ -739,6 +739,43 @@ mod tests {
         assert_eq!(accounts.len(), MAX_ACCOUNTS_PER_OWNER);
     }
 
+    /// `max_accounts_per_owner` returns the compile-time constant
+    /// `MAX_ACCOUNTS_PER_OWNER` (64) with no auth required, no TTL extension and
+    /// no state written. Exercised directly so a regression that changes the
+    /// returned value, requires auth, extends TTL or writes state fails here.
+    #[test]
+    fn test_max_accounts_per_owner() {
+        use soroban_sdk::testutils::Events;
+
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxAccountFactory);
+        let client = MuxAccountFactoryClient::new(&env, &contract_id);
+
+        // No auth is mocked: the call must succeed without any authorization.
+        let before = env.as_contract(&contract_id, || {
+            env.storage().instance().get::<_, u32>(&DataKey::AccountCount)
+        });
+
+        let value = client.max_accounts_per_owner();
+
+        // Returns the documented compile-time constant.
+        assert_eq!(value, MAX_ACCOUNTS_PER_OWNER);
+        assert_eq!(value, 64);
+
+        // No state written and no events emitted.
+        let after = env.as_contract(&contract_id, || {
+            env.storage().instance().get::<_, u32>(&DataKey::AccountCount)
+        });
+        assert_eq!(before, after);
+        assert_eq!(env.events().all().len(), 0);
+
+        // No TTL extension: the instance TTL is unchanged by the call.
+        let ttl_before = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        let _ = client.max_accounts_per_owner();
+        let ttl_after = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert_eq!(ttl_before, ttl_after);
+    }
+
     #[test]
     fn test_deploy_emits_event() {
         use soroban_sdk::testutils::Events;
