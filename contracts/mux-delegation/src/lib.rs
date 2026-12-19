@@ -502,6 +502,54 @@ mod tests {
         );
     }
 
+    /// Holds `upgrade` to its documented behavior: admin only, fails closed with
+    /// `NotInitialized` before `initialize`, and extends instance TTL on success.
+    #[test]
+    fn test_upgrade_documented_behavior() {
+        use soroban_sdk::testutils::{storage::Instance as _, Ledger as _};
+
+        // Failure path named in the comment: initialize was never called.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+        assert_eq!(
+            client.try_upgrade(&fake_hash),
+            Err(Ok(MuxDelegationError::NotInitialized))
+        );
+
+        // Success path: admin-only upgrade extends instance TTL (T-21).
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        let wasm_bytes: [u8; 40] = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // \0asm + version
+            0x00, 0x1e, 0x11, // custom section
+            b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'e', b'n', b'v', b'm', b'e', b't', b'a',
+            b'v', b'0', // "contractenvmetav0"
+            0, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 0,
+        ];
+        let wasm_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(&env, &wasm_bytes));
+
+        client.upgrade(&wasm_hash);
+        assert_eq!(
+            env.as_contract(&contract_id, || env.storage().instance().get_ttl()),
+            TTL_EXTEND_TO
+        );
+    }
+
     // ── grant_delegate ────────────────────────────────────────────────────────
 
     #[test]
