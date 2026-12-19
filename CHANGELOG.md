@@ -16,6 +16,7 @@
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
+- **examples**: `examples/session-key-usage.test.ts` holds `executeSponsored` to its documented behavior: the relayer pays the fee while the session key still authorizes, sponsorship never widens scope, and a rejected sponsored call fails closed (#1255).
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
