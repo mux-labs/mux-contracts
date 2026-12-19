@@ -850,6 +850,33 @@ mod tests {
     }
 
     #[test]
+    fn test_is_delegate_documented_behavior() {
+        // Doc: "Return whether permission is in the grant for (owner, delegate).
+        // Read-only; no events emitted, no auth required."
+        // No mock_all_auths: any auth requirement would panic.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Negative/failure path (no grant): returns false.
+        assert!(!client.is_delegate(&owner, &delegate, &sym(&env, "transfer")));
+
+        env.as_contract(&contract_id, || {
+            env.storage().persistent().set(
+                &DataKey::DelegatePerms(owner.clone(), delegate.clone()),
+                &perms(&env, &["transfer"]),
+            );
+        });
+
+        assert!(client.is_delegate(&owner, &delegate, &sym(&env, "transfer")));
+        assert!(!client.is_delegate(&owner, &delegate, &sym(&env, "burn")));
+        // Read-only: no events emitted.
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
     fn test_check_delegate_ok_when_granted() {
         let env = Env::default();
         env.mock_all_auths();
@@ -916,6 +943,30 @@ mod tests {
     }
 
     // ── get_delegates ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_check_delegate_documented_behavior() {
+        // Doc: "Read-only auth check: Ok(()) if permission is granted to delegate by owner;
+        // Err(NotADelegate) otherwise."
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Failure path named by comment: Err(NotADelegate) otherwise.
+        assert_eq!(
+            client.try_check_delegate(&owner, &delegate, &sym(&env, "transfer")),
+            Err(Ok(MuxDelegationError::NotADelegate))
+        );
+
+        client.grant_delegate(&owner, &delegate, &perms(&env, &["transfer"]));
+        assert_eq!(
+            client.try_check_delegate(&owner, &delegate, &sym(&env, "transfer")),
+            Ok(Ok(()))
+        );
+    }
 
     #[test]
     fn test_get_delegates_returns_all_delegates() {
