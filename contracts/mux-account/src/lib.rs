@@ -1987,6 +1987,89 @@ mod tests {
         assert_eq!(env.events().all().len(), 1);
     }
 
+    /// `authorize_session` is fail-closed on every rejection path: unknown,
+    /// revoked, or expired keys are rejected; a key granted no scopes is
+    /// rejected; and a key whose scope list does not name the function is
+    /// rejected with `ScopeNotGranted`.
+    #[test]
+    fn test_authorize_session_fails_closed() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let session_key = Address::generate(&env);
+        let unknown_key = Address::generate(&env);
+        let ping = symbol_short!("ping");
+        let pay = symbol_short!("pay");
+
+        // Unknown key: no record stored at all.
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &unknown_key, &ping),
+                Err(MuxAccountError::Unauthorized),
+                "an unknown session key must be rejected"
+            );
+        });
+
+        // Key with no scopes: zero capabilities.
+        client.register_session_key(
+            &session_key,
+            &(env.ledger().timestamp() + 60),
+            &Vec::new(&env),
+        );
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &ping),
+                Err(MuxAccountError::Unauthorized),
+                "a key with no scopes must be rejected"
+            );
+        });
+
+        // Key scoped to `pay` only: `ping` is not granted.
+        client.register_session_key(
+            &session_key,
+            &(env.ledger().timestamp() + 60),
+            &soroban_sdk::vec![&env, Scope { method: pay.clone() }],
+        );
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &ping),
+                Err(MuxAccountError::ScopeNotGranted),
+                "a function absent from the scopes must be rejected"
+            );
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &pay),
+                Ok(()),
+                "a granted function must be accepted"
+            );
+        });
+
+        // Revoked key: rejected even though the scope still names `pay`.
+        client.revoke_session_key(&session_key);
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &pay),
+                Err(MuxAccountError::Unauthorized),
+                "a revoked key must be rejected"
+            );
+        });
+
+        // Expired key: rejected once the ledger timestamp reaches expires_at.
+        let expired_key = Address::generate(&env);
+        let expires_at = env.ledger().timestamp() + 60;
+        client.register_session_key(
+            &expired_key,
+            &expires_at,
+            &soroban_sdk::vec![&env, Scope { method: pay.clone() }],
+        );
+        env.ledger().set_timestamp(expires_at);
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &expired_key, &pay),
+                Err(MuxAccountError::Unauthorized),
+                "an expired key must be rejected"
+            );
+        });
+    }
+
     /// The session key signs instead of the owner: the call must require the
     /// session key's authorization and must not require the owner's.
     #[test]
