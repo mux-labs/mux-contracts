@@ -573,6 +573,44 @@ mod tests {
         );
     }
 
+    /// Holds `get_daily_limit` to its documented behavior: returns an up-to-date
+    /// `spent` value (resets if the day window has elapsed) without persisting the
+    /// reset — `record_spend` is what persists the debit/reset.
+    #[test]
+    fn test_get_daily_limit_documented_behavior() {
+        let (env, client, _) = setup();
+        let wallet = Address::generate(&env);
+        client.set_daily_limit(&wallet, &1000_i128, &100_u32, &None);
+        client.record_spend(&wallet, &400_i128);
+
+        // Elapse the day window so the counter should be treated as reset.
+        env.ledger().with_mut(|l| l.sequence_number += 200);
+
+        let view = client.get_daily_limit(&wallet);
+        assert_eq!(view.limit, 1000_i128);
+        assert_eq!(view.spent, 0, "elapsed window must report spent as 0");
+        assert_eq!(view.day_ledgers, 100_u32);
+
+        // The reset is not persisted by get_daily_limit.
+        let stored: DailyLimit = env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get(&DataKey::WalletLimit(wallet.clone()))
+                .unwrap()
+        });
+        assert_eq!(
+            stored.spent, 400_i128,
+            "get_daily_limit must not persist the reset"
+        );
+
+        // Failure path: missing wallet returns LimitNotFound.
+        let missing = Address::generate(&env);
+        assert_eq!(
+            client.try_get_daily_limit(&missing),
+            Err(Ok(MuxPolicyError::LimitNotFound))
+        );
+    }
+
     #[test]
     fn test_set_daily_limit_too_many_wallets() {
         let (env, client, _admin) = setup();

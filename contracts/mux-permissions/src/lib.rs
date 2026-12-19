@@ -1172,6 +1172,39 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // ── Issue #1281 — approve_admin documented behavior ─────────────────────────
+
+    #[test]
+    fn test_approve_admin_promotes_at_threshold_and_removes_from_pending() {
+        let (env, client, admin) = setup();
+        client.set_admin_threshold(&2_u32);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&candidate);
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // First approval: below threshold, candidate stays pending.
+        client.approve_admin(&admin, &candidate);
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // Second approval reaches the threshold: candidate is promoted and
+        // removed from the pending list.
+        let second_approver = Address::generate(&env);
+        client.approve_admin(&second_approver, &candidate);
+        assert!(!client.get_pending_admins().contains(&candidate));
+
+        // The promoted admin is now the contract admin: admin-only calls
+        // authorized by the candidate succeed.
+        assert!(client.try_set_admin_threshold(&3_u32).is_ok());
+    }
+
+    #[test]
+    fn test_approve_admin_rejects_non_pending_candidate() {
+        let (env, client, admin) = setup();
+        let ghost = Address::generate(&env);
+        let result = client.try_approve_admin(&admin, &ghost);
+        assert_eq!(result, Err(Ok(MuxPermissionsError::AdminNotFound)));
+    }
+
     // ── Issue #439 — Admin threshold getter ─────────────────────────────────────
 
     #[test]
@@ -1679,6 +1712,35 @@ mod integration_tests {
         let pending = client.get_pending_admins();
         assert!(!pending.contains(&candidate_a));
         assert!(pending.contains(&candidate_b));
+    }
+
+    /// propose_admin is documented as admin-only and must add the proposed
+    /// address to the pending list. A non-admin caller must be rejected and
+    /// must not mutate the pending list.
+    #[test]
+    fn test_propose_admin_is_admin_only_and_adds_to_pending_list() {
+        let (env, client, _admin, _contract_id) = setup_integration();
+        let candidate = Address::generate(&env);
+
+        // Admin call succeeds and records the candidate as pending.
+        client.propose_admin(&candidate);
+        assert!(
+            client.get_pending_admins().contains(&candidate),
+            "propose_admin must add the proposed address to the pending list"
+        );
+
+        // A non-admin caller must be rejected and must not add to the list.
+        let other_candidate = Address::generate(&env);
+        env.set_auths(&[]);
+        let res = client.try_propose_admin(&other_candidate);
+        assert!(
+            res.is_err(),
+            "propose_admin must reject a caller that is not the admin"
+        );
+        assert!(
+            !client.get_pending_admins().contains(&other_candidate),
+            "a rejected propose_admin must not add to the pending list"
+        );
     }
 
     // ── symbol_short length audit (#496) ─────────────────────────────────────

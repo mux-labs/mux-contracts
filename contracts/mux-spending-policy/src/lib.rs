@@ -474,6 +474,26 @@ mod tests {
     }
 
     #[test]
+    fn test_get_policy_returns_spend_limit_for_account_asset_pair() {
+        // get_policy must return the spend limit stored for the exact
+        // account/asset pair, and must not leak it to another pair.
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+        let other_asset = Address::generate(&env);
+        client.set_policy(&account, &asset, &1000, &17280);
+
+        let policy = client.get_policy(&account, &asset);
+        assert_eq!(policy.limit, 1000);
+        assert_eq!(policy.asset, asset);
+
+        assert_eq!(
+            client.try_get_policy(&account, &other_asset),
+            Err(Ok(SpendingPolicyError::PolicyNotFound))
+        );
+    }
+
+    #[test]
     fn test_set_policy_overwrites_existing() {
         let (env, client, _) = setup();
         let account = Address::generate(&env);
@@ -767,6 +787,70 @@ mod tests {
     #[test]
     fn test_invalid_input_error_code() {
         assert_eq!(SpendingPolicyError::InvalidInput as u32, 6);
+    }
+
+    // ── upgrade ───────────────────────────────────────────────────────────────
+
+    /// Holds `upgrade` to its documented behavior: admin only, instance storage
+    /// (admin and policy records) preserved, and the instance storage TTL
+    /// extended on a successful upgrade (T-21).
+    #[test]
+    fn test_upgrade_documented_behavior() {
+        use soroban_sdk::testutils::storage::Instance as _;
+        let (env, client, admin) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+        client.set_policy(&account, &asset, &1000, &17280);
+
+        // Age instance storage so the upgrade must extend TTL.
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        // Minimal valid Soroban module with contract environment metadata.
+        let wasm_bytes: [u8; 40] = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // \0asm + version
+            0x00, 0x1e, 0x11, // custom section
+            b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'e', b'n', b'v', b'm', b'e', b't', b'a',
+            b'v', b'0', // "contractenvmetav0"
+            0, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 0,
+        ];
+        let wasm_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(&env, &wasm_bytes));
+
+        client.upgrade(&wasm_hash);
+        assert_eq!(
+            env.as_contract(&client.address, || env.storage().instance().get_ttl()),
+            TTL_EXTEND_TO
+        );
+
+        // Instance storage is preserved across the upgrade.
+        env.as_contract(&client.address, || {
+            let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+            assert_eq!(stored_admin, admin);
+        });
+        let policy = client.get_policy(&account, &asset);
+        assert_eq!(policy.limit, 1000);
+        assert_eq!(policy.period_ledgers, 17280);
+
+        // Failure path (named): admin only. An unauthenticated caller is rejected.
+        let unauth_env = Env::default();
+        let unauth_id = unauth_env.register_contract(None, MuxSpendingPolicy);
+        let unauth_client = MuxSpendingPolicyClient::new(&unauth_env, &unauth_id);
+        let stored_admin = Address::generate(&unauth_env);
+        unauth_env.as_contract(&unauth_id, || {
+            unauth_env
+                .storage()
+                .instance()
+                .set(&DataKey::Admin, &stored_admin);
+        });
+        let fake_hash = soroban_sdk::BytesN::from_array(&unauth_env, &[0u8; 32]);
+        assert_eq!(
+            unauth_client.try_upgrade(&fake_hash),
+            Err(Ok(SpendingPolicyError::Unauthorized))
+        );
     }
 
     // ── Unit Tests ─────────────────────────────────────────────────────────────

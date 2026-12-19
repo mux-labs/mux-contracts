@@ -99,7 +99,7 @@ export function resolveString(raw: unknown): string | null {
 }
 
 /** Inclusive upper bound of the unsigned 64-bit range. */
-const U64_MAX = (1n << 64n) - 1n;
+export const U64_MAX = (1n << 64n) - 1n;
 
 /**
  * Resolve a Soroban u64 from a raw event value. Accepts a decimal string, a
