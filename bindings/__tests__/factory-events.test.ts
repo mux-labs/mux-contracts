@@ -13,6 +13,7 @@
 import {
   FACTORY_CONTRACT_TAG,
   FACTORY_EVENT_TOPICS,
+  factoryEventCorrelationId,
   parseFactoryEvent,
   type FactoryDeployedEvent,
   type FactoryMetaSetEvent,
@@ -84,6 +85,29 @@ describe("FACTORY_EVENT_TOPICS", () => {
 
   it("FACTORY_CONTRACT_TAG is ≤8 characters", () => {
     expect(FACTORY_CONTRACT_TAG.length).toBeLessThanOrEqual(8);
+  });
+});
+
+// ── factoryEventCorrelationId ────────────────────────────────────────────────
+
+describe("factoryEventCorrelationId", () => {
+  it("holds factoryEventCorrelationId to its documented behavior", () => {
+    const input = {
+      ledger: 12345,
+      txHash: "a".repeat(64),
+      eventIndex: 2,
+    };
+
+    const id = factoryEventCorrelationId(input);
+    const replay = factoryEventCorrelationId({ ...input });
+
+    // Stable across replays of the same event.
+    expect(replay).toBe(id);
+    expect(id).toBe(`12345:${"a".repeat(64)}:2`);
+
+    // Unique across events in a transaction (different event index).
+    const otherInTx = factoryEventCorrelationId({ ...input, eventIndex: 3 });
+    expect(otherInTx).not.toBe(id);
   });
 });
 
