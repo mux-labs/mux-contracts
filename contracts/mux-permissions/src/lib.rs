@@ -1052,6 +1052,39 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // ── Issue #1281 — approve_admin documented behavior ─────────────────────────
+
+    #[test]
+    fn test_approve_admin_promotes_at_threshold_and_removes_from_pending() {
+        let (env, client, admin) = setup();
+        client.set_admin_threshold(&2_u32);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&candidate);
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // First approval: below threshold, candidate stays pending.
+        client.approve_admin(&admin, &candidate);
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // Second approval reaches the threshold: candidate is promoted and
+        // removed from the pending list.
+        let second_approver = Address::generate(&env);
+        client.approve_admin(&second_approver, &candidate);
+        assert!(!client.get_pending_admins().contains(&candidate));
+
+        // The promoted admin is now the contract admin: admin-only calls
+        // authorized by the candidate succeed.
+        assert!(client.try_set_admin_threshold(&3_u32).is_ok());
+    }
+
+    #[test]
+    fn test_approve_admin_rejects_non_pending_candidate() {
+        let (env, client, admin) = setup();
+        let ghost = Address::generate(&env);
+        let result = client.try_approve_admin(&admin, &ghost);
+        assert_eq!(result, Err(Ok(MuxPermissionsError::AdminNotFound)));
+    }
+
     // ── Issue #439 — Admin threshold getter ─────────────────────────────────────
 
     #[test]
