@@ -589,6 +589,25 @@ describe("decodeBatchOutcome (closes #953)", () => {
 // ── decodeBatcherFeeEvent (closes #950) ───────────────────────────────────────
 
 describe("decodeBatcherFeeEvent (closes #950)", () => {
+  it("holds decodeBatcherFeeEvent to its documented behavior", () => {
+    // Decodes a raw mux-batcher fee_chg event into a typed { caller, opCount, fee } object.
+    const decoded = decodeBatcherFeeEvent(rpcEvent("fee_chg", [CALLER, OP_COUNT, "300"])) as unknown as {
+      caller: string;
+      opCount: string;
+      fee: string;
+    };
+    expect(decoded.caller).toBe(CALLER);
+    expect(decoded.opCount).toBe(OP_COUNT);
+    expect(decoded.fee).toBe("300");
+
+    // Fail-closed: wrong topics/action, wrong arity, or wrong payload type throw.
+    expect(() => decodeBatcherFeeEvent(rpcEvent("bat_ok", [CALLER, 4]))).toThrow(BatcherEventDecodeError);
+    expect(() => decodeBatcherFeeEvent(rpcEvent("fee_chg", [CALLER, OP_COUNT]))).toThrow(BatcherEventDecodeError);
+    expect(() =>
+      decodeBatcherFeeEvent(rpcEvent("fee_chg", ["not-an-address", OP_COUNT, "300"])),
+    ).toThrow(BatcherEventDecodeError);
+  });
+
   it("decodes a valid fee_chg event into typed caller/opCount/fee", () => {
     const event = rpcEvent("fee_chg", [CALLER, OP_COUNT, "300"]);
     const result = decodeBatcherFeeEvent(event);

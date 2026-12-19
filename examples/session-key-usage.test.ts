@@ -149,3 +149,52 @@ describe("session-key-usage executeSponsored", () => {
     ).rejects.toThrow(/failed on-chain/);
   });
 });
+
+describe("session-key-usage readNonce", () => {
+  beforeEach(() => {
+    for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    calls.length = 0;
+    for (const mock of Object.values(mocks)) mock.mockClear();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    setValidEnv();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("documents that the nonce is required by execution entrypoints and advances by one", () => {
+    expect(source).toContain("Read the account's current transaction nonce.");
+    expect(source).toContain("requires exactly this value and advances it by one");
+  });
+
+  it("reads the account's current transaction nonce from the account contract", async () => {
+    vi.resetModules();
+    mocks.simulateTransaction.mockResolvedValueOnce({
+      result: { retval: nativeToScVal(7, { type: "u64" }) },
+    } as never);
+    const { readNonce } = await import("./session-key-usage");
+
+    const source = Keypair.random();
+    const nonce = await readNonce(source);
+
+    // The nonce is read from the account contract for the given source account
+    // and returned as the exact value execution entrypoints require.
+    expect(nonce).toBe(7n);
+    expect(calls[0]).toBe(`getAccount:${source.publicKey()}`);
+    expect(calls).toContain("simulateTransaction");
+  });
+
+  it("fails closed when the nonce simulation returns no value", async () => {
+    vi.resetModules();
+    mocks.simulateTransaction.mockResolvedValueOnce({ result: {} } as never);
+    const { readNonce } = await import("./session-key-usage");
+
+    await expect(readNonce(Keypair.random())).rejects.toThrow(/nonce returned no value/);
+  });
+});

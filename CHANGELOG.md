@@ -5,6 +5,8 @@
 ### Added
 
 - **mux-permissions**: Focused test pinning `check_permission_strict` documented behavior (`Ok(())` on held permission, `Unauthorized` otherwise, no state mutation or events).
+- **mux-permissions**: Focused `initialize` test pinning documented behavior (admin persisted, admin-gated calls work, re-init rejected).
+- **bindings**: Focused `getOwner` test pinning simulation-only reads (no fee, no signing, throwaway source) and loud failure on empty/malformed owner values.
 - **mux-registry**: `TooManyContracts` error and 128-contract cap enforced in `register()`.
 - **mux-registry**: `check_version(name, expected)` read-only query that returns `bool` without mutating storage.
 - **mux-registry**: `register_with_metadata(name, version, description, author)` and `get_metadata(name)` for contract metadata.
@@ -22,10 +24,16 @@
 - **mux-policy**: Focused `require_admin` test asserting `NotInitialized` when no admin is stored and rejection when the stored admin has not authorized the call.
 - **mux-account**: Focused `execute` test asserting checks-effects-interactions ordering (up-front spend check with no storage write, target invoked before the debit is persisted, debit written after the call returns).
 - **mux-delegation**: Focused `link_contract_id` tests pinning write-once self-registration, inline `admin.require_auth()` independent of `DataKey::Admin`, no stored authorizer, and `ContractIdAlreadySet` on repeat.
+- **mux-batcher**: Focused test pinning `initialize` documented behavior (`upgrade` returns `NotInitialized` when uninitialized, batching works without an admin).
+- **mux-spending-policy**: Focused `get_policy` test pinning documented behavior (returns the spend limit for an account/asset pair, `PolicyNotFound` for other pairs).
+- **mux-permissions**: Focused `propose_admin` test pinning admin-only auth and pending-list addition.
+- **mux-permissions**: Focused test pinning `set_metadata` documented behavior (admin-only, overwrite, `meta_set` event).
+- **mux-permissions**: Focused `get_pending_admins` test asserting it returns all pending admin candidates (empty when none, all proposed candidates otherwise).
 - **mux-account**: Rust tests pinning `compute_spend_update` to its documented behavior (limit validation, no storage writes, period rollover, overflow path).
 - **mux-account**: Rust tests pinning `set_spend_limit` documented behavior (per-asset limit recorded, zero period rejected with `InvalidPeriod`).
 - **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
 - **examples**: `examples/session-key-usage.test.ts` holds `executeSponsored` to its documented behavior: the relayer pays the fee while the session key still authorizes, sponsorship never widens scope, and a rejected sponsored call fails closed (#1255).
+- **examples**: `examples/session-key-usage.test.ts` holds `readNonce` to its documented behavior: it returns the account's current transaction nonce (the value execution entrypoints require and advance by one) and fails closed when the simulation returns no value (#1273).
 - **bindings**: Tests pinning `initializeAccount` to its documented behavior (owner keypair is the caller and owner, guardians forwarded).
 - **mux-permissions**: Test pinning `stored_admin` to read the admin directly from instance storage.
 - **mux-wallet-registry**: Rust tests pinning `get_wallet` to return the registered address and `WalletNotFound` for unknown names.
