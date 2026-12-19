@@ -121,7 +121,7 @@ export function validateAddresses(data: AddressesJson): void {
 }
 
 /** Format a single network's address map as TypeScript source. */
-function formatNetwork(name: string, addresses: AddressBook, indent: string): string {
+export function formatNetwork(name: string, addresses: AddressBook, indent: string): string {
   const keys = Object.keys(addresses).sort();
   const lines = keys.map((key) => {
     const val = addresses[key] ?? "";
