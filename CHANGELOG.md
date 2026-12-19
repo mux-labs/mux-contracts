@@ -16,6 +16,7 @@
 - **mux-batcher**: `estimate_fees(op_count)` entrypoint reading the stored fee with fallback to the compile-time default (100 stroops).
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
+- **mux-batcher**: Focused test pinning `set_registry_metadata` documented behavior (`NotInitialized`, single write, `MetadataAlreadySet`).
 - **mux-account**: Rust tests pinning `compute_spend_update` to its documented behavior (limit validation, no storage writes, period rollover, overflow path).
 - **mux-account**: Rust tests pinning `set_spend_limit` documented behavior (per-asset limit recorded, zero period rejected with `InvalidPeriod`).
 - **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
