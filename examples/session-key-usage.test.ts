@@ -150,7 +150,57 @@ describe("session-key-usage executeSponsored", () => {
   });
 });
 
-describe("session-key-usage allowRelayer (#1345)", () => {
+describe("session-key-usage requiredContractAddress", () => {
+  beforeEach(() => {
+    for (const key of [...ENV_KEYS, "SOME_CONTRACT"]) savedEnv[key] = process.env[key];
+    setValidEnv();
+  });
+
+  afterEach(() => {
+    for (const key of [...ENV_KEYS, "SOME_CONTRACT"]) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it("returns the value unchanged when it is a valid address", async () => {
+    vi.resetModules();
+    const { requiredContractAddress } = await import("./session-key-usage");
+    const addr = Address.fromString(Keypair.random().publicKey()).toString();
+    process.env.SOME_CONTRACT = addr;
+    expect(requiredContractAddress("SOME_CONTRACT")).toBe(addr);
+  });
+
+  it("fails via required() naming the variable when it is missing or empty", async () => {
+    vi.resetModules();
+    const { requiredContractAddress } = await import("./session-key-usage");
+    delete process.env.SOME_CONTRACT;
+    expect(() => requiredContractAddress("SOME_CONTRACT")).toThrow(
+      "SOME_CONTRACT is required; refusing to run without explicit configuration"
+    );
+    process.env.SOME_CONTRACT = "";
+    expect(() => requiredContractAddress("SOME_CONTRACT")).toThrow(/SOME_CONTRACT is required/);
+  });
+
+  it("fails with the variable name and the invalid value when malformed", async () => {
+    vi.resetModules();
+    const { requiredContractAddress } = await import("./session-key-usage");
+    process.env.SOME_CONTRACT = "not-an-address";
+    expect(() => requiredContractAddress("SOME_CONTRACT")).toThrow(
+      "SOME_CONTRACT is not a valid contract address: not-an-address"
+    );
+  });
+
+  it("refuses to load the module at all when ACCOUNT_CONTRACT is malformed", async () => {
+    vi.resetModules();
+    process.env.ACCOUNT_CONTRACT = "garbage";
+    await expect(import("./session-key-usage")).rejects.toThrow(
+      "ACCOUNT_CONTRACT is not a valid contract address: garbage"
+    );
+  });
+});
+
+describe("session-key-usage readNonce", () => {
   beforeEach(() => {
     for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
     calls.length = 0;
@@ -205,5 +255,54 @@ describe("session-key-usage allowRelayer (#1345)", () => {
     await expect(
       allowRelayer(Keypair.random(), Address.fromString(Keypair.random().publicKey()))
     ).rejects.toThrow(/set_sponsor failed on-chain/);
+  });
+
+  it("encodes a single method name as a { method: Symbol } map", async () => {
+    vi.resetModules();
+    const { scope } = await import("./session-key-usage");
+    const val = scope("transfer");
+
+    expect(val.switch().name).toBe("scvMap");
+    const entries = val.map()!;
+    expec
+    setValidEnv();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("documents that the nonce is required by execution entrypoints and advances by one", () => {
+    expect(source).toContain("Read the account's current transaction nonce.");
+    expect(source).toContain("requires exactly this value and advances it by one");
+  });
+
+  it("reads the account's current transaction nonce from the account contract", async () => {
+    vi.resetModules();
+    mocks.simulateTransaction.mockResolvedValueOnce({
+      result: { retval: nativeToScVal(7, { type: "u64" }) },
+    } as never);
+    const { readNonce } = await import("./session-key-usage");
+
+    const source = Keypair.random();
+    const nonce = await readNonce(source);
+
+    // The nonce is read from the account contract for the given source account
+    // and returned as the exact value execution entrypoints require.
+    expect(nonce).toBe(7n);
+    expect(calls[0]).toBe(`getAccount:${source.publicKey()}`);
+    expect(calls).toContain("simulateTransaction");
+  });
+
+  it("fails closed when the nonce simulation returns no value", async () => {
+    vi.resetModules();
+    mocks.simulateTransaction.mockResolvedValueOnce({ result: {} } as never);
+    const { readNonce } = await import("./session-key-usage");
+
+    await expect(readNonce(Keypair.random())).rejects.toThrow(/nonce returned no value/);
   });
 });
