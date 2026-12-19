@@ -16,6 +16,8 @@
 - **mux-batcher**: `estimate_fees(op_count)` entrypoint reading the stored fee with fallback to the compile-time default (100 stroops).
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
+- **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
+- **examples**: `examples/session-key-usage.test.ts` holds `executeSponsored` to its documented behavior: the relayer pays the fee while the session key still authorizes, sponsorship never widens scope, and a rejected sponsored call fails closed (#1255).
 - **bindings**: Tests pinning `initializeAccount` to its documented behavior (owner keypair is the caller and owner, guardians forwarded).
 - **mux-permissions**: Test pinning `stored_admin` to read the admin directly from instance storage.
 - **mux-wallet-registry**: Rust tests pinning `get_wallet` to return the registered address and `WalletNotFound` for unknown names.
