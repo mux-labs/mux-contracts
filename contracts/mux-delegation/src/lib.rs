@@ -437,6 +437,28 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Delegation operations work without an admin; initialize is optional.
+        client.grant_delegate(&owner, &delegate, &perms(&env, &["transfer"]));
+        client.check_delegate(&owner, &delegate, &sym(&env, "transfer"));
+
+        // initialize stores the upgrade admin (enabling upgrade()).
+        client.initialize(&admin);
+
+        // Calling initialize more than once returns AlreadyInitialized.
+        let result = client.try_initialize(&admin);
+        assert_eq!(result, Err(Ok(MuxDelegationError::AlreadyInitialized)));
+    }
+
+    #[test]
     fn test_initialize_requires_admin_auth() {
         let env = Env::default(); // no mock_all_auths
         let contract_id = env.register_contract(None, MuxDelegation);
