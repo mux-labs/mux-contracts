@@ -1,6 +1,7 @@
 import { nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import {
   buildLocalInvokeArgs,
+  parseBigIntScVal,
   parseExplicitScVal,
   parseRawArgument,
 } from "../src/local-invoke";
@@ -145,5 +146,27 @@ describe("parseRawArgument — explicit u64 form (#935)", () => {
     const args = buildLocalInvokeArgs(["u64:18446744073709551615", "true"]);
     expect(args).toHaveLength(2);
     expect(BigInt(scValToNative(args[0]) as bigint)).toBe(18446744073709551615n);
+  });
+});
+
+describe("parseBigIntScVal — documented behavior (#1327)", () => {
+  it("converts to a 64-bit ScVal via BigInt and preserves full 64-bit precision", () => {
+    // Above 2^53, Number() would silently lose precision.
+    const i64Val = parseBigIntScVal("i64", "9007199254740993");
+    expect(BigInt(scValToNative(i64Val) as bigint)).toBe(9007199254740993n);
+
+    const u64Val = parseBigIntScVal("u64", "18446744073709551615");
+    expect(u64Val.toXDR("base64")).toBe(
+      nativeToScVal(18446744073709551615n, { type: "u64" }).toXDR("base64")
+    );
+  });
+
+  it("rejects values outside the signed/unsigned 64-bit range with a descriptive error", () => {
+    expect(() => parseBigIntScVal("i64", "9223372036854775808")).toThrow(
+      /i64 value out of range: 9223372036854775808 \(valid range -9223372036854775808 to 9223372036854775807\)/
+    );
+    expect(() => parseBigIntScVal("u64", "-1")).toThrow(
+      /u64 value out of range: -1 \(valid range 0 to 18446744073709551615\)/
+    );
   });
 });

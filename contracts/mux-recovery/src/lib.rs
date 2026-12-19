@@ -870,6 +870,71 @@ mod tests {
         assert_eq!(topic_action(&env, &events, 0), symbol_short!("init"));
     }
 
+    // ── set_registry ──────────────────────────────────────────────────────────
+
+    /// Minimal registry stub exposing `list_contracts` so `set_registry`'s
+    /// cross-contract liveness check succeeds.
+    #[soroban_sdk::contract]
+    pub struct MockRegistry;
+
+    #[soroban_sdk::contractimpl]
+    impl MockRegistry {
+        pub fn list_contracts(env: Env) -> Vec<soroban_sdk::Symbol> {
+            Vec::new(&env)
+        }
+    }
+
+    #[test]
+    fn test_set_registry_links_registry_emits_event_and_extends_ttl() {
+        let (env, client, owner, _guardian) = setup();
+        let registry_id = env.register_contract(None, MockRegistry);
+
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        client.set_registry(&owner, &registry_id);
+
+        assert_eq!(client.registry_id(), Some(registry_id));
+        let events = env.events().all();
+        assert_eq!(topic_action(&env, &events, events.len() - 1), symbol_short!("reg_link"));
+        env.as_contract(&client.address, || {
+            assert_eq!(env.storage().instance().get_ttl(), TTL_EXTEND_TO);
+        });
+    }
+
+    #[test]
+    fn test_set_registry_rejects_non_owner_argument() {
+        let (env, client, _owner, _guardian) = setup();
+        let registry_id = env.register_contract(None, MockRegistry);
+        let stranger = Address::generate(&env);
+
+        assert_eq!(
+            client.try_set_registry(&stranger, &registry_id),
+            Err(Ok(RecoveryError::Unauthorized))
+        );
+        assert_eq!(client.registry_id(), None);
+    }
+
+    #[test]
+    fn test_set_registry_requires_owner_authorization() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxRecovery);
+        let client = MuxRecoveryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Owner, &owner);
+        });
+        let registry_id = env.register_contract(None, MockRegistry);
+
+        assert!(
+            client.try_set_registry(&owner, &registry_id).is_err(),
+            "set_registry must reject when owner authorization is absent"
+        );
+        assert_eq!(client.registry_id(), None);
+    }
+
     #[test]
     fn test_double_initialize_rejected() {
         let (env, client, owner, _) = setup();
