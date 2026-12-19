@@ -1091,6 +1091,54 @@ mod tests {
         let (_env, _client, _admin) = setup();
     }
 
+    fn instance_ttl(env: &Env, client: &MuxPermissionsClient) -> u32 {
+        env.as_contract(&client.address, || env.storage().instance().get_ttl())
+    }
+
+    #[test]
+    fn test_extend_ttl_sets_instance_ttl_to_extend_to_on_initialize() {
+        let (env, client, _admin) = setup();
+        assert_eq!(instance_ttl(&env, &client), TTL_EXTEND_TO);
+    }
+
+    #[test]
+    fn test_extend_ttl_restores_aged_instance_on_subsequent_write() {
+        use soroban_sdk::testutils::Ledger;
+
+        let (env, client, _admin) = setup();
+        // Age instance storage below the threshold.
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TTL_EXTEND_TO - 1_000);
+        assert!(instance_ttl(&env, &client) < TTL_THRESHOLD);
+
+        // Any write must bump it back to the full window (no silent expiry).
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(symbol_short!("write"));
+        client.create_role(&symbol_short!("editor"), &perms);
+        assert_eq!(instance_ttl(&env, &client), TTL_EXTEND_TO);
+    }
+
+    #[test]
+    fn test_extend_ttl_direct_call_bumps_below_threshold_only() {
+        use soroban_sdk::testutils::Ledger;
+
+        let (env, client, _admin) = setup();
+
+        // Above the threshold: extend_ttl is a no-op (TTL keeps decaying).
+        env.ledger().with_mut(|l| l.sequence_number += 100);
+        let before = instance_ttl(&env, &client);
+        assert!(before >= TTL_THRESHOLD && before < TTL_EXTEND_TO);
+        env.as_contract(&client.address, || MuxPermissions::extend_ttl(&env));
+        assert_eq!(instance_ttl(&env, &client), before);
+
+        // Below the threshold: extend_ttl restores the full window.
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TTL_EXTEND_TO - TTL_THRESHOLD);
+        assert!(instance_ttl(&env, &client) < TTL_THRESHOLD);
+        env.as_contract(&client.address, || MuxPermissions::extend_ttl(&env));
+        assert_eq!(instance_ttl(&env, &client), TTL_EXTEND_TO);
+    }
+
     #[test]
     fn test_set_admin_threshold_emits_event() {
         let (env, client, _admin) = setup();

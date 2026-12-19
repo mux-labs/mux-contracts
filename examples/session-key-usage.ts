@@ -310,6 +310,8 @@ if (process.argv[1]?.endsWith("session-key-usage.ts") || process.argv[1]?.endsWi
 }
 
 export {
+  requiredContractAddress,
+  scope,
   readNonce,
   registerSessionKey,
   executeWithSession,

@@ -80,7 +80,7 @@ type StepResult =
   | { ok: true; ledger: number }
   | { ok: false; reason: string };
 
-async function buildAndSubmit(
+export async function buildAndSubmit(
   functionName: string,
   args: xdr.ScVal[]
 ): Promise<StepResult> {
@@ -232,7 +232,12 @@ async function main() {
   console.log("\n=== Done ===");
 }
 
-main().catch((err) => {
-  console.error("Fatal:", err);
-  process.exit(1);
-});
+if (
+  process.argv[1]?.endsWith("permissions-invoke.ts") ||
+  process.argv[1]?.endsWith("permissions-invoke.js")
+) {
+  main().catch((err) => {
+    console.error("Fatal:", err);
+    process.exit(1);
+  });
+}

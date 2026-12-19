@@ -150,6 +150,56 @@ describe("session-key-usage executeSponsored", () => {
   });
 });
 
+describe("session-key-usage requiredContractAddress", () => {
+  beforeEach(() => {
+    for (const key of [...ENV_KEYS, "SOME_CONTRACT"]) savedEnv[key] = process.env[key];
+    setValidEnv();
+  });
+
+  afterEach(() => {
+    for (const key of [...ENV_KEYS, "SOME_CONTRACT"]) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it("returns the value unchanged when it is a valid address", async () => {
+    vi.resetModules();
+    const { requiredContractAddress } = await import("./session-key-usage");
+    const addr = Address.fromString(Keypair.random().publicKey()).toString();
+    process.env.SOME_CONTRACT = addr;
+    expect(requiredContractAddress("SOME_CONTRACT")).toBe(addr);
+  });
+
+  it("fails via required() naming the variable when it is missing or empty", async () => {
+    vi.resetModules();
+    const { requiredContractAddress } = await import("./session-key-usage");
+    delete process.env.SOME_CONTRACT;
+    expect(() => requiredContractAddress("SOME_CONTRACT")).toThrow(
+      "SOME_CONTRACT is required; refusing to run without explicit configuration"
+    );
+    process.env.SOME_CONTRACT = "";
+    expect(() => requiredContractAddress("SOME_CONTRACT")).toThrow(/SOME_CONTRACT is required/);
+  });
+
+  it("fails with the variable name and the invalid value when malformed", async () => {
+    vi.resetModules();
+    const { requiredContractAddress } = await import("./session-key-usage");
+    process.env.SOME_CONTRACT = "not-an-address";
+    expect(() => requiredContractAddress("SOME_CONTRACT")).toThrow(
+      "SOME_CONTRACT is not a valid contract address: not-an-address"
+    );
+  });
+
+  it("refuses to load the module at all when ACCOUNT_CONTRACT is malformed", async () => {
+    vi.resetModules();
+    process.env.ACCOUNT_CONTRACT = "garbage";
+    await expect(import("./session-key-usage")).rejects.toThrow(
+      "ACCOUNT_CONTRACT is not a valid contract address: garbage"
+    );
+  });
+});
+
 describe("session-key-usage readNonce", () => {
   beforeEach(() => {
     for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
@@ -157,6 +207,24 @@ describe("session-key-usage readNonce", () => {
     for (const mock of Object.values(mocks)) mock.mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
+    setValidEnv();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  it("encodes a single method name as a { method: Symbol } map", async () => {
+    vi.resetModules();
+    const { scope } = await import("./session-key-usage");
+    const val = scope("transfer");
+
+    expect(val.switch().name).toBe("scvMap");
+    const entries = val.map()!;
+    expec
     setValidEnv();
   });
 
