@@ -1064,6 +1064,7 @@ impl MuxAccount {
 
 #[cfg(test)]
 mod tests {
+    // placeholder-anchor
     use super::*;
     use soroban_sdk::{
         symbol_short,
@@ -1186,6 +1187,37 @@ mod tests {
     }
 
     #[test]
+    fn test_nonce_starts_at_zero_and_tracks_executions() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        assert_eq!(client.nonce(), 0_u64);
+
+        let target = env.register_contract(None, ExecuteTarget);
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &10_u32);
+
+        // The value reported by `nonce()` is the one the next execution must supply.
+        let current = client.nonce();
+        client.execute(
+            &target,
+            &symbol_short!("ping"),
+            &Vec::new(&env),
+            &asset,
+            &1_i128,
+            &current,
+        );
+        assert_eq!(client.nonce(), current + 1);
+    }
+
+    #[test]
+    fn test_nonce_requires_initialization() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxAccount);
+        let client = MuxAccountClient::new(&env, &contract_id);
+        assert_eq!(client.try_nonce(), Err(Ok(MuxAccountError::NotInitialized)));
+    }
+
+    #[test]
     fn test_initialize_emits_event() {
         let (env, client, owner, _cid) = setup();
         let guardians: Vec<Address> = Vec::new(&env);
@@ -1279,6 +1311,45 @@ mod tests {
             .is_ok());
         assert_eq!(client.delegates().len(), 1);
         assert!(client.delegates().contains_key(replacement));
+    }
+
+    #[test]
+    fn test_pause_owner_only_emits_event_and_blocks_until_unpause() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let delegate = Address::generate(&env);
+
+        // Non-owner cannot pause: the owner's auth is required.
+        let non_owner = Address::generate(&env);
+        env.mock_auths(&[MockAuth {
+            address: &non_owner,
+            invoke: &MockAuthInvoke {
+                contract: &_cid,
+                fn_name: "pause",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(client.try_pause().is_err());
+        assert!(!client.is_paused());
+
+        // Owner can pause and a `paused` audit event is emitted.
+        env.mock_all_auths();
+        client.pause();
+        assert!(client.is_paused());
+        let events = env.events().all();
+        assert_eq!(topic_action(&env, &events, events.len() - 1), symbol_short!("paused"));
+
+        // Non-admin entrypoints calling require_not_paused return Unauthorized.
+        assert_eq!(
+            client.try_set_delegate(&delegate, &1000_u64, &true),
+            Err(Ok(MuxAccountError::Unauthorized))
+        );
+
+        // Unpause restores normal operation.
+        client.unpause();
+        assert!(!client.is_paused());
+        assert!(client.try_set_delegate(&delegate, &1000_u64, &true).is_ok());
     }
 
     #[test]
@@ -1470,6 +1541,92 @@ mod tests {
     }
 
     #[test]
+    fn test_compute_spend_update_validates_without_writing_storage() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+        let before = recorded_limit(&env, &cid, &asset);
+
+        // A spend within the limit returns the record it would produce.
+        let updated = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 400_i128)
+        });
+        let updated = updated.unwrap();
+        assert_eq!(updated.spent, 400_i128);
+        assert_eq!(updated.amount, before.amount);
+        assert_eq!(updated.reset_ledger, before.reset_ledger);
+
+        // ...but nothing is written to storage.
+        assert_eq!(recorded_limit(&env, &cid, &asset), before);
+
+        // A spend that would exceed the limit is rejected.
+        let over = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 1001_i128)
+        });
+        assert_eq!(over, Err(MuxAccountError::SpendLimitExceeded));
+        assert_eq!(recorded_limit(&env, &cid, &asset), before);
+
+        // A non-positive spend is rejected.
+        let zero = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 0_i128)
+        });
+        assert_eq!(zero, Err(MuxAccountError::InvalidAmount));
+
+        // The overflow path named in the comment: spent + spend > i128::MAX.
+        let max_asset = Address::generate(&env);
+        client.set_spend_limit(&max_asset, &i128::MAX, &100_u32);
+        env.as_contract(&cid, || {
+            env.storage().instance().set(
+                &DataKey::SpendLimit(max_asset.clone()),
+                &SpendLimit {
+                    asset: max_asset.clone(),
+                    amount: i128::MAX,
+                    period_ledgers: 100_u32,
+                    spent: i128::MAX,
+                    reset_ledger: env.ledger().sequence().saturating_add(100_u32),
+                },
+            );
+        });
+        let overflow = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &max_asset, 1_i128)
+        });
+        assert_eq!(overflow, Err(MuxAccountError::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn test_compute_spend_update_rolls_period_over_without_writing_storage() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &100_u32);
+        let reset_ledger = recorded_limit(&env, &cid, &asset).reset_ledger;
+
+        client.debit_spend(&asset, &80_i128);
+        let before = recorded_limit(&env, &cid, &asset);
+        assert_eq!(before.spent, 80_i128);
+
+        // One ledger before the boundary the period has not rolled over.
+        env.ledger().with_mut(|l| l.sequence_number = reset_ledger - 1);
+        let not_rolled = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 30_i128)
+        });
+        assert_eq!(not_rolled, Err(MuxAccountError::SpendLimitExceeded));
+
+        // At `reset_ledger` the counter restarts from zero.
+        env.ledger().with_mut(|l| l.sequence_number = reset_ledger);
+        let rolled = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 30_i128)
+        });
+        let rolled = rolled.unwrap();
+        assert_eq!(rolled.spent, 30_i128);
+        assert_eq!(rolled.reset_ledger, reset_ledger + 100);
+
+        // The rollover is only returned, never persisted.
+        assert_eq!(recorded_limit(&env, &cid, &asset), before);
+    }
+
+    #[test]
     fn test_execute_enforces_spend_limit_before_invocation() {
         let (env, client, owner, _cid) = setup();
         client.initialize(&owner, &Vec::new(&env));
@@ -1544,6 +1701,78 @@ mod tests {
         assert_eq!(recorded.spent, 50_i128);
     }
 
+    /// Test-only target that records, at the moment it is invoked, whether the
+    /// outer `execute()` has already written the spend debit to storage. It
+    /// returns `true` when the debit is NOT yet persisted (i.e. the effect is
+    /// written only after the interaction returns) and `false` if the debit was
+    /// already written before the target was invoked.
+    #[contract]
+    struct DebitProbeTarget;
+
+    #[contractimpl]
+    impl DebitProbeTarget {
+        pub fn probe(env: Env, mux_account: Address, asset: Address) -> bool {
+            let spent: i128 = env.as_contract(&mux_account, || {
+                env.storage()
+                    .instance()
+                    .get::<DataKey, SpendLimit>(&DataKey::SpendLimit(asset))
+                    .map(|l| l.spent)
+                    .unwrap_or(0)
+            });
+            spent == 0
+        }
+    }
+
+    #[test]
+    fn test_execute_checks_effects_interactions_ordering() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &100_u32);
+
+        // Check: the spend limit is validated up front without writing storage.
+        // A rejected spend must leave the recorded `spent` untouched.
+        let target = env.register_contract(None, ExecuteTarget);
+        let args = Vec::new(&env);
+        assert!(matches!(
+            client.try_execute(
+                &target,
+                &symbol_short!("ping"),
+                &args,
+                &asset,
+                &500_i128,
+                &0_u64,
+            ),
+            Err(Ok(MuxAccountError::SpendLimitExceeded))
+        ));
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 0_i128);
+
+        // Interaction: the target is invoked while the reentrancy guard is held
+        // and before the debit is written. The probe observes `spent == 0`
+        // during the invocation, proving the effect is deferred.
+        let probe = env.register_contract(None, DebitProbeTarget);
+        let probe_args: Vec<Val> = soroban_sdk::vec![
+            &env,
+            cid.clone().into_val(&env),
+            asset.clone().into_val(&env)
+        ];
+        let value = client.execute(
+            &probe,
+            &symbol_short!("probe"),
+            &probe_args,
+            &asset,
+            &40_i128,
+            &0_u64,
+        );
+        assert!(
+            bool::from_val(&env, &value),
+            "the debit must be written only after the target invocation returns"
+        );
+
+        // Effect: the debit is persisted once the invocation has returned.
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 40_i128);
+    }
+
     #[test]
     fn test_execute_spend_limit_rejection_does_not_lock_out_future_calls() {
         // A contract-level Err return does not auto-rollback storage on
@@ -1605,6 +1834,30 @@ mod tests {
     }
 
     #[test]
+    fn test_debit_spend_checks_and_debits_against_limit() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+
+        // A spend within the limit is accepted and debited from the counter.
+        client.debit_spend(&asset, &400_i128);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 400_i128);
+
+        // A second spend that still fits is debited cumulatively.
+        client.debit_spend(&asset, &600_i128);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 1000_i128);
+
+        // A spend that would exceed the configured limit is rejected and
+        // leaves the recorded spend untouched.
+        assert_eq!(
+            client.try_debit_spend(&asset, &1_i128),
+            Err(Ok(MuxAccountError::SpendLimitExceeded))
+        );
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 1000_i128);
+    }
+
+    #[test]
     fn test_spend_limit_invalid_amount() {
         let (env, client, owner, _cid) = setup();
         let guardians: Vec<Address> = Vec::new(&env);
@@ -1613,6 +1866,51 @@ mod tests {
         let asset = Address::generate(&env);
         let result = client.try_set_spend_limit(&asset, &0_i128, &100_u32);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_set_spend_limit_records_per_asset_limit() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+
+        let asset = Address::generate(&env);
+        let other = Address::generate(&env);
+        let start = env.ledger().sequence();
+
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+
+        let limit = recorded_limit(&env, &cid, &asset);
+        assert_eq!(limit.asset, asset);
+        assert_eq!(limit.amount, 1000_i128);
+        assert_eq!(limit.period_ledgers, 100_u32);
+        assert_eq!(limit.spent, 0_i128);
+        assert_eq!(limit.reset_ledger, start + 100);
+
+        // Limits are per-asset: another asset is unaffected.
+        assert!(env.as_contract(&cid, || {
+            env.storage()
+                .instance()
+                .get::<_, SpendLimit>(&DataKey::SpendLimit(other))
+                .is_none()
+        }));
+    }
+
+    #[test]
+    fn test_set_spend_limit_rejects_zero_period() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+
+        let asset = Address::generate(&env);
+        assert_eq!(
+            client.try_set_spend_limit(&asset, &1000_i128, &0_u32),
+            Err(Ok(MuxAccountError::InvalidPeriod))
+        );
+        assert!(env.as_contract(&cid, || {
+            env.storage()
+                .instance()
+                .get::<_, SpendLimit>(&DataKey::SpendLimit(asset))
+                .is_none()
+        }));
     }
 
     #[test]
@@ -1868,6 +2166,89 @@ mod tests {
         );
         // Nothing may be emitted on the rejected path.
         assert_eq!(env.events().all().len(), 1);
+    }
+
+    /// `authorize_session` is fail-closed on every rejection path: unknown,
+    /// revoked, or expired keys are rejected; a key granted no scopes is
+    /// rejected; and a key whose scope list does not name the function is
+    /// rejected with `ScopeNotGranted`.
+    #[test]
+    fn test_authorize_session_fails_closed() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let session_key = Address::generate(&env);
+        let unknown_key = Address::generate(&env);
+        let ping = symbol_short!("ping");
+        let pay = symbol_short!("pay");
+
+        // Unknown key: no record stored at all.
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &unknown_key, &ping),
+                Err(MuxAccountError::Unauthorized),
+                "an unknown session key must be rejected"
+            );
+        });
+
+        // Key with no scopes: zero capabilities.
+        client.register_session_key(
+            &session_key,
+            &(env.ledger().timestamp() + 60),
+            &Vec::new(&env),
+        );
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &ping),
+                Err(MuxAccountError::Unauthorized),
+                "a key with no scopes must be rejected"
+            );
+        });
+
+        // Key scoped to `pay` only: `ping` is not granted.
+        client.register_session_key(
+            &session_key,
+            &(env.ledger().timestamp() + 60),
+            &soroban_sdk::vec![&env, Scope { method: pay.clone() }],
+        );
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &ping),
+                Err(MuxAccountError::ScopeNotGranted),
+                "a function absent from the scopes must be rejected"
+            );
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &pay),
+                Ok(()),
+                "a granted function must be accepted"
+            );
+        });
+
+        // Revoked key: rejected even though the scope still names `pay`.
+        client.revoke_session_key(&session_key);
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &session_key, &pay),
+                Err(MuxAccountError::Unauthorized),
+                "a revoked key must be rejected"
+            );
+        });
+
+        // Expired key: rejected once the ledger timestamp reaches expires_at.
+        let expired_key = Address::generate(&env);
+        let expires_at = env.ledger().timestamp() + 60;
+        client.register_session_key(
+            &expired_key,
+            &expires_at,
+            &soroban_sdk::vec![&env, Scope { method: pay.clone() }],
+        );
+        env.ledger().set_timestamp(expires_at);
+        env.as_contract(&cid, || {
+            assert_eq!(
+                MuxAccount::authorize_session(&env, &expired_key, &pay),
+                Err(MuxAccountError::Unauthorized),
+                "an expired key must be rejected"
+            );
+        });
     }
 
     /// The session key signs instead of the owner: the call must require the

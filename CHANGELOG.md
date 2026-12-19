@@ -9,12 +9,27 @@
 - **mux-registry**: `register_with_metadata(name, version, description, author)` and `get_metadata(name)` for contract metadata.
 - **mux-registry**: Audit events tagged `mux_reg` (`init`, `reg`, `regmeta`).
 - **mux-registry**: Rust tests for non-admin rejection, 128-cap, `check_version` no-mutation, and `register_with_metadata`.
+- **mux-registry**: Rust test pinning `upgrade` behavior: admin auth, instance TTL extension, no audit event, and `NotInitialized` when uninitialized.
 - **mux-recovery**: New contract with timelocked recovery lifecycle, guardian management, and quorum threshold.
 - **mux-recovery**: Rust tests for `cancel_recovery`, guardian add/remove, and `set_quorum_threshold` rejection above guardian count.
 - **mux-batcher**: Admin-configurable `FEE_PER_OP` via `set_fee_per_op(fee: u32)` and public `fee_per_op()` query.
 - **mux-batcher**: `estimate_fees(op_count)` entrypoint reading the stored fee with fallback to the compile-time default (100 stroops).
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
+- **mux-batcher**: Focused test pinning `set_registry_metadata` documented behavior (`NotInitialized`, single write, `MetadataAlreadySet`).
+- **mux-account**: Focused `execute` test asserting checks-effects-interactions ordering (up-front spend check with no storage write, target invoked before the debit is persisted, debit written after the call returns).
+- **mux-account**: Rust tests pinning `compute_spend_update` to its documented behavior (limit validation, no storage writes, period rollover, overflow path).
+- **mux-account**: Rust tests pinning `set_spend_limit` documented behavior (per-asset limit recorded, zero period rejected with `InvalidPeriod`).
+- **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
+- **examples**: `examples/session-key-usage.test.ts` holds `executeSponsored` to its documented behavior: the relayer pays the fee while the session key still authorizes, sponsorship never widens scope, and a rejected sponsored call fails closed (#1255).
+- **bindings**: Tests pinning `initializeAccount` to its documented behavior (owner keypair is the caller and owner, guardians forwarded).
+- **mux-permissions**: Test pinning `stored_admin` to read the admin directly from instance storage.
+- **mux-wallet-registry**: Rust tests pinning `get_wallet` to return the registered address and `WalletNotFound` for unknown names.
+- **mux-wallet-registry**: Rust test pinning `initialize` to record the owner, require owner auth, and return `AlreadyInitialized` on a second call.
+- **mux-wallet-registry**: Rust tests pinning `require_owner` to its documented behavior (stored owner auth, `NotInitialized` when uninitialized).
+- **mux-wallet-registry**: Rust tests pinning `get_metadata` behavior (metadata returned for `register_wallet_with_metadata`, `WalletNotFound` for `register_wallet`-only and unregistered names).
+- **mux-wallet-registry**: Rust tests pinning `list_wallets` behavior (empty `Vec` when uninitialised or when no wallets are registered, no authorisation required).
+- **mux-spending-policy**: Rust test pinning `initialize` behavior (stores the admin address that may manage policies).
 - **mux-account-factory**: Rust test covering `initialize` (records admin, optional for deploys, `AlreadyInitialized` on second call).
 - **mux-policy**: Rust tests pinning `set_daily_limit` documented behavior (`day_ledgers`, optional `registry_id`, `lmt_set` event, `TooManyWallets` cap).
 - **mux-policy**: Rust tests pinning `reset_daily_counter` documented behavior (admin-only, clears `spent`, fresh window, `LimitNotFound`).

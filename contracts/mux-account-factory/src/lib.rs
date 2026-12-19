@@ -901,6 +901,55 @@ mod tests {
         assert_eq!(client.account_count(), 1);
     }
 
+    /// Holds `deploy_account_with_metadata` to its documented behavior:
+    /// caller must be owner, account_address must differ from owner, metadata
+    /// strings are bounded (version 32, description 256, author 64), and the
+    /// named failure paths return the documented errors.
+    #[test]
+    fn test_deploy_account_with_metadata_documented_behavior() {
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let account_addr = Address::generate(&env);
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Test account");
+        let author = String::from_str(&env, "mux-labs");
+
+        // Success path: deploys and stores metadata.
+        let deployed = client.deploy_account_with_metadata(
+            &owner,
+            &account_addr,
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(deployed, account_addr);
+        let meta = client.get_account_metadata(&owner, &account_addr);
+        assert_eq!(meta.version, version);
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+
+        // Failure path (named): account_address must differ from owner.
+        let err = client.try_deploy_account_with_metadata(
+            &owner,
+            &owner,
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::InvalidAccount)));
+
+        // Failure path (named): metadata size limits enforced.
+        let too_long_version = String::from_str(&env, "v".repeat(33).as_str());
+        let err = client.try_deploy_account_with_metadata(
+            &owner,
+            &Address::generate(&env),
+            &too_long_version,
+            &description,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::MetadataTooLarge)));
+    }
+
     #[test]
     fn test_get_account_metadata() {
         let (env, client) = setup();
@@ -1262,6 +1311,61 @@ mod tests {
         assert_eq!(client.account_count(), 0);
     }
 
+    /// Holds `simulate_deploy_with_metadata` to its documented behavior:
+    /// dry-run enforces the same cap as deploy and validates metadata size
+    /// limits; no storage is written and no events are emitted. Named failure
+    /// paths: MetadataTooLarge and TooManyAccounts.
+    #[test]
+    fn test_simulate_deploy_with_metadata_documented_behavior() {
+        use soroban_sdk::testutils::Events;
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let account_addr = Address::generate(&env);
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Test");
+        let author = String::from_str(&env, "test");
+
+        // Dry-run succeeds with same return value semantics as deploy preflight.
+        let simulated = client.simulate_deploy_with_metadata(
+            &owner,
+            &account_addr,
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(simulated, account_addr);
+
+        // No storage written and no events emitted.
+        assert!(client.get_accounts(&owner).is_empty());
+        assert_eq!(client.account_count(), 0);
+        assert_eq!(env.events().all().len(), 0);
+
+        // Failure path (named): metadata size limit validation.
+        let too_long_desc = String::from_str(&env, "d".repeat(257).as_str());
+        let err = client.try_simulate_deploy_with_metadata(
+            &owner,
+            &account_addr,
+            &version,
+            &too_long_desc,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::MetadataTooLarge)));
+
+        // Failure path (named): enforces same Accounts vec cap as deploy.
+        env.budget().reset_unlimited();
+        for _ in 0..64 {
+            client.deploy_account(&owner, &Address::generate(&env));
+        }
+        let err = client.try_simulate_deploy_with_metadata(
+            &owner,
+            &Address::generate(&env),
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::TooManyAccounts)));
+    }
+
     // ── symbol_short length audit (#496) ─────────────────────────────────────
 
     #[test]
@@ -1381,6 +1485,43 @@ mod tests {
     fn test_account_count_zero_initially() {
         let (_env, client) = setup();
         assert_eq!(client.account_count(), 0);
+    }
+
+    /// Holds `account_count` to its documented behavior: global monotonically-
+    /// increasing counter across all owners; increments by 1 only on successful
+    /// new `deploy_account` / `deploy_account_with_metadata` calls; re-deploying
+    /// an already-registered account is idempotent and does not increment.
+    #[test]
+    fn test_account_count_documented_behavior() {
+        let (env, client) = setup();
+        let owner_a = Address::generate(&env);
+        let owner_b = Address::generate(&env);
+        let account_a1 = Address::generate(&env);
+        let account_a2 = Address::generate(&env);
+        let account_b1 = Address::generate(&env);
+
+        assert_eq!(client.account_count(), 0);
+
+        // Increments on successful deploy_account for a new account.
+        client.deploy_account(&owner_a, &account_a1);
+        assert_eq!(client.account_count(), 1);
+
+        // Global across all owners (not per-owner).
+        client.deploy_account(&owner_b, &account_b1);
+        assert_eq!(client.account_count(), 2);
+
+        // Increments on successful deploy_account_with_metadata for a new account.
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "d");
+        let author = String::from_str(&env, "a");
+        client.deploy_account_with_metadata(&owner_a, &account_a2, &version, &description, &author);
+        assert_eq!(client.account_count(), 3);
+
+        // Re-deploying an already-registered account is idempotent: no increment.
+        client.deploy_account(&owner_a, &account_a1);
+        assert_eq!(client.account_count(), 3);
+        client.deploy_account_with_metadata(&owner_a, &account_a2, &version, &description, &author);
+        assert_eq!(client.account_count(), 3);
     }
 
     /// `initialize` is optional: deploys work without it, `upgrade` fails closed
