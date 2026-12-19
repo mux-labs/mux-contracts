@@ -502,6 +502,44 @@ mod tests {
         (env, client)
     }
 
+    /// `initialize` records the upgrade authority, is optional for
+    /// `deploy_account` / `deploy_account_with_metadata`, and rejects a second
+    /// call with `AlreadyInitialized`.
+    #[test]
+    fn test_initialize_records_admin_and_is_one_time() {
+        let (env, client) = setup();
+        let admin = Address::generate(&env);
+
+        // Optional: both deploy paths work on a never-initialized factory.
+        let owner = Address::generate(&env);
+        let account_addr = Address::generate(&env);
+        client.deploy_account(&owner, &account_addr);
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Test account");
+        let author = String::from_str(&env, "mux-labs");
+        client.deploy_account_with_metadata(
+            &owner,
+            &Address::generate(&env),
+            &version,
+            &description,
+            &author,
+        );
+
+        // First call records the upgrade authority.
+        assert!(client.try_initialize(&admin).is_ok());
+        let stored: Address = env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .get(&DataKey::Admin)
+                .expect("initialize must record the admin")
+        });
+        assert_eq!(stored, admin);
+
+        // Second call fails with AlreadyInitialized.
+        let second = client.try_initialize(&Address::generate(&env));
+        assert_eq!(second, Err(Ok(MuxAccountFactoryError::AlreadyInitialized)));
+    }
+
     #[test]
     fn test_deploy_account() {
         let (env, client) = setup();
