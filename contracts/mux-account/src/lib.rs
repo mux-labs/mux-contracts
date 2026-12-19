@@ -1282,6 +1282,45 @@ mod tests {
     }
 
     #[test]
+    fn test_pause_owner_only_emits_event_and_blocks_until_unpause() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let delegate = Address::generate(&env);
+
+        // Non-owner cannot pause: the owner's auth is required.
+        let non_owner = Address::generate(&env);
+        env.mock_auths(&[MockAuth {
+            address: &non_owner,
+            invoke: &MockAuthInvoke {
+                contract: &_cid,
+                fn_name: "pause",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(client.try_pause().is_err());
+        assert!(!client.is_paused());
+
+        // Owner can pause and a `paused` audit event is emitted.
+        env.mock_all_auths();
+        client.pause();
+        assert!(client.is_paused());
+        let events = env.events().all();
+        assert_eq!(topic_action(&env, &events, events.len() - 1), symbol_short!("paused"));
+
+        // Non-admin entrypoints calling require_not_paused return Unauthorized.
+        assert_eq!(
+            client.try_set_delegate(&delegate, &1000_u64, &true),
+            Err(Ok(MuxAccountError::Unauthorized))
+        );
+
+        // Unpause restores normal operation.
+        client.unpause();
+        assert!(!client.is_paused());
+        assert!(client.try_set_delegate(&delegate, &1000_u64, &true).is_ok());
+    }
+
+    #[test]
     fn test_initialize() {
         let (env, client, owner, _cid) = setup();
         let guardians: Vec<Address> = Vec::new(&env);
