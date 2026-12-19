@@ -1323,6 +1323,31 @@ mod integration_tests {
         })
     }
 
+    /// `stored_admin` must read the admin directly from instance storage,
+    /// bypassing the public API (there is no `get_admin` entrypoint).
+    #[test]
+    fn test_stored_admin_reads_instance_storage_directly() {
+        let (env, client, admin, contract_id) = setup_integration();
+
+        // The helper reads the admin seeded by `initialize` straight from
+        // instance storage, without going through any client entrypoint.
+        assert_eq!(stored_admin(&env, &contract_id), admin);
+
+        // Writing the admin key directly in instance storage is observed by
+        // the helper, proving it bypasses the public API.
+        let replacement = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .instance()
+                .set(&DataKey::Admin, &replacement);
+        });
+        assert_eq!(stored_admin(&env, &contract_id), replacement);
+
+        // The public API still reflects the directly-written admin.
+        client.set_admin_threshold(&1_u32);
+        assert_eq!(stored_admin(&env, &contract_id), replacement);
+    }
+
     /// Verify that a role granted on one instance is not visible on another
     /// (contracts are isolated — no global state bleed-through).
     #[test]

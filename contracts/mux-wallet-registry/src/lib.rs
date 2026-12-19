@@ -420,6 +420,28 @@ mod tests {
     }
 
     #[test]
+    fn test_get_wallet_returns_registered_address() {
+        let (env, client, _owner) = setup();
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        client.register_wallet(&name, &wallet);
+
+        assert_eq!(client.get_wallet(&name), wallet);
+    }
+
+    #[test]
+    fn test_get_wallet_unknown_name_returns_wallet_not_found() {
+        let (_env, client, _owner) = setup();
+        let name = symbol_short!("ghost");
+
+        assert_eq!(
+            client.try_get_wallet(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
+    }
+
+    #[test]
     fn test_upgrade_before_initialize_returns_not_initialized() {
         let env = Env::default();
         env.mock_all_auths();
@@ -532,6 +554,33 @@ mod tests {
         assert_eq!(client.list_wallets().len(), 0);
     }
 
+    /// `initialize` must record the owner, require the owner's authorisation,
+    /// and reject a second call with `AlreadyInitialized`.
+    #[test]
+    fn test_initialize_records_owner_requires_auth_and_rejects_second_call() {
+        // Without the owner's authorisation the call must fail.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        assert!(client.try_initialize(&owner).is_err());
+
+        // With authorisation the owner is recorded.
+        env.mock_all_auths();
+        client.initialize(&owner);
+        assert_eq!(env.auths()[0].0, owner);
+        env.as_contract(&contract_id, || {
+            let stored: Address = env.storage().instance().get(&DataKey::Owner).unwrap();
+            assert_eq!(stored, owner);
+        });
+
+        // A second call fails with AlreadyInitialized.
+        assert_eq!(
+            client.try_initialize(&owner),
+            Err(Ok(WalletRegistryError::AlreadyInitialized))
+        );
+    }
+
     // ── Event: init ──────────────────────────────────────────────────────────
 
     #[test]
@@ -558,6 +607,52 @@ mod tests {
         let wallet = Address::generate(&env);
         client.register_wallet(&name, &wallet);
         assert_eq!(client.get_wallet(&name), wallet);
+    }
+
+    #[test]
+    fn test_register_wallet_requires_owner_authorization() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Owner, &owner);
+        });
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        assert!(
+            client.try_register_wallet(&name, &wallet).is_err(),
+            "register_wallet must reject when owner authorization is absent"
+        );
+    }
+
+    #[test]
+    fn test_register_wallet_overwrites_existing_name() {
+        let (env, client, _) = setup();
+        let name = symbol_short!("alice");
+        let wallet1 = Address::generate(&env);
+        let wallet2 = Address::generate(&env);
+        client.register_wallet(&name, &wallet1);
+        assert_eq!(client.get_wallet(&name), wallet1);
+
+        client.register_wallet(&name, &wallet2);
+        assert_eq!(client.get_wallet(&name), wallet2);
+    }
+
+    #[test]
+    fn test_register_wallet_uninitialized_returns_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        assert_eq!(
+            client.try_register_wallet(&name, &wallet),
+            Err(Ok(WalletRegistryError::NotInitialized))
+        );
     }
 
     // ── Event: wlt_reg ───────────────────────────────────────────────────────
