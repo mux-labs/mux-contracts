@@ -1871,6 +1871,10 @@ mod documented_contract_tests {
         env.mock_all_auths();
         let contract_id = env.register_contract(None, MuxPermissions);
         let client = MuxPermissionsClient::new(&env, &contract_id);
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
         let admin = Address::generate(&env);
         client.initialize(&admin);
         (env, client, contract_id)
@@ -1880,6 +1884,13 @@ mod documented_contract_tests {
         env.as_contract(contract_id, || {
             MuxPermissions::check_permission_inner(env, account, perm)
         })
+    }
+
+    fn role(env: &Env, client: &MuxPermissionsClient, name: Symbol) -> Symbol {
+        let mut perms: Vec<Symbol> = Vec::new(env);
+        perms.push_back(symbol_short!("read"));
+        client.create_role(&name, &perms);
+        name
     }
 
     /// create_role: "Create a new role with an initial permission set."
@@ -1971,5 +1982,103 @@ mod documented_contract_tests {
         client.revoke_role(&user, &symbol_short!("writer"));
         assert!(!inner(&env, &contract_id, &user, &symbol_short!("write")));
         assert!(inner(&env, &contract_id, &user, &symbol_short!("read")));
+    }
+
+    /// #1353: get_roles returns all roles held by an account.
+    #[test]
+    fn get_roles_returns_every_role_held_by_account() {
+        let (env, client, _contract_id) = setup();
+        let user = Address::generate(&env);
+        let other = Address::generate(&env);
+        let a = role(&env, &client, symbol_short!("auditor"));
+        let b = role(&env, &client, symbol_short!("operator"));
+        let c = role(&env, &client, symbol_short!("viewer"));
+        client.grant_role(&user, &a);
+        client.grant_role(&user, &b);
+        client.grant_role(&other, &c);
+
+        let roles = client.get_roles(&user);
+        assert_eq!(roles.len(), 2);
+        assert!(roles.contains(&a));
+        assert!(roles.contains(&b));
+        assert!(!roles.contains(&c));
+    }
+
+    /// #1353: an account with no roles gets an empty list, and revoked roles
+    /// disappear from the result.
+    #[test]
+    fn get_roles_is_empty_for_unknown_and_tracks_revocation() {
+        let (env, client, _contract_id) = setup();
+        let user = Address::generate(&env);
+        assert_eq!(client.get_roles(&user).len(), 0);
+
+        let a = role(&env, &client, symbol_short!("auditor"));
+        client.grant_role(&user, &a);
+        client.revoke_role(&user, &a);
+        assert_eq!(client.get_roles(&user).len(), 0);
+    }
+
+    /// #1354: get_role_members returns all members of a role.
+    #[test]
+    fn get_role_members_returns_every_member() {
+        let (env, client, _contract_id) = setup();
+        let r = role(&env, &client, symbol_short!("operator"));
+        assert_eq!(client.get_role_members(&r).len(), 0);
+
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let carol = Address::generate(&env);
+        client.grant_role(&alice, &r);
+        client.grant_role(&bob, &r);
+
+        let members = client.get_role_members(&r);
+        assert_eq!(members.len(), 2);
+        assert!(members.contains(&alice));
+        assert!(members.contains(&bob));
+        assert!(!members.contains(&carol));
+
+        client.revoke_role(&alice, &r);
+        let members = client.get_role_members(&r);
+        assert_eq!(members.len(), 1);
+        assert!(!members.contains(&alice));
+    }
+
+    /// #1354: an unknown role is a typed `RoleNotFound` error, not an empty list.
+    #[test]
+    fn get_role_members_unknown_role_fails_with_role_not_found() {
+        let (_env, client, _contract_id) = setup();
+        assert_eq!(
+            client.try_get_role_members(&symbol_short!("ghost")),
+            Err(Ok(MuxPermissionsError::RoleNotFound))
+        );
+    }
+
+    /// #1355: get_metadata is `None` until set.
+    #[test]
+    fn get_metadata_is_none_when_unset() {
+        let (_env, client, _contract_id) = setup();
+        assert_eq!(client.get_metadata(), None);
+    }
+
+    /// #1355: get_metadata returns the currently stored value, including after
+    /// an overwrite.
+    #[test]
+    fn get_metadata_returns_current_stored_value() {
+        let (env, client, _contract_id) = setup();
+        let first = RegistryMeta {
+            name: String::from_str(&env, "mux-testnet-perm"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        client.set_metadata(&first);
+        assert_eq!(client.get_metadata(), Some(first));
+
+        let second = RegistryMeta {
+            name: String::from_str(&env, "mux-mainnet-perm"),
+            version: String::from_str(&env, "2.0.0"),
+            description: String::from_str(&env, "second"),
+        };
+        client.set_metadata(&second);
+        assert_eq!(client.get_metadata(), Some(second));
     }
 }
