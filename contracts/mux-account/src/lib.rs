@@ -1616,6 +1616,51 @@ mod tests {
     }
 
     #[test]
+    fn test_set_spend_limit_records_per_asset_limit() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+
+        let asset = Address::generate(&env);
+        let other = Address::generate(&env);
+        let start = env.ledger().sequence();
+
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+
+        let limit = recorded_limit(&env, &cid, &asset);
+        assert_eq!(limit.asset, asset);
+        assert_eq!(limit.amount, 1000_i128);
+        assert_eq!(limit.period_ledgers, 100_u32);
+        assert_eq!(limit.spent, 0_i128);
+        assert_eq!(limit.reset_ledger, start + 100);
+
+        // Limits are per-asset: another asset is unaffected.
+        assert!(env.as_contract(&cid, || {
+            env.storage()
+                .instance()
+                .get::<_, SpendLimit>(&DataKey::SpendLimit(other))
+                .is_none()
+        }));
+    }
+
+    #[test]
+    fn test_set_spend_limit_rejects_zero_period() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+
+        let asset = Address::generate(&env);
+        assert_eq!(
+            client.try_set_spend_limit(&asset, &1000_i128, &0_u32),
+            Err(Ok(MuxAccountError::InvalidPeriod))
+        );
+        assert!(env.as_contract(&cid, || {
+            env.storage()
+                .instance()
+                .get::<_, SpendLimit>(&DataKey::SpendLimit(asset))
+                .is_none()
+        }));
+    }
+
+    #[test]
     fn test_unpause_emits_event() {
         let (env, client, owner, _cid) = setup();
         client.initialize(&owner, &Vec::new(&env));
