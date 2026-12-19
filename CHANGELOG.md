@@ -4,6 +4,7 @@
 
 ### Added
 
+- **mux-permissions**: Focused `initialize` test pinning documented behavior (admin persisted, admin-gated calls work, re-init rejected).
 - **mux-registry**: `TooManyContracts` error and 128-contract cap enforced in `register()`.
 - **mux-registry**: `check_version(name, expected)` read-only query that returns `bool` without mutating storage.
 - **mux-registry**: `register_with_metadata(name, version, description, author)` and `get_metadata(name)` for contract metadata.

@@ -716,6 +716,31 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        // Documented behavior: initialize with an admin address.
+        assert!(client.try_initialize(&admin).is_ok());
+
+        // The admin address is persisted and used for admin-gated calls.
+        let stored: Address = env.as_contract(&contract_id, || {
+            env.storage().instance().get(&DataKey::Admin).unwrap()
+        });
+        assert_eq!(stored, admin);
+        assert!(client.try_create_role(&symbol_short!("editor"), &Vec::new(&env)).is_ok());
+
+        // Re-initializing is rejected.
+        assert_eq!(
+            client.try_initialize(&admin),
+            Err(Ok(MuxPermissionsError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
     fn test_initialize_emits_event() {
         let env = Env::default();
         env.mock_all_auths();
