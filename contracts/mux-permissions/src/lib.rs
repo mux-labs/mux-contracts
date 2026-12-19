@@ -1901,6 +1901,117 @@ mod integration_tests {
         let last = events.last().unwrap();
         assert_eq!(last.1.first().unwrap(), &symbol_short!("perm_ok").into());
     }
+
+    // ── grant_role / revoke_role documented behavior (#1351, #1352) ──────────
+
+    fn setup_role(env: &Env, client: &MuxPermissionsClient<'static>) -> (Symbol, Symbol) {
+        let role = symbol_short!("auditor");
+        let perm = symbol_short!("audit");
+        let mut perms: Vec<Symbol> = Vec::new(env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        (role, perm)
+    }
+
+    #[test]
+    fn test_grant_role_grants_role_to_account() {
+        let (env, client, admin) = setup();
+        let (role, perm) = setup_role(&env, &client);
+        let user = Address::generate(&env);
+        let bystander = Address::generate(&env);
+
+        client.grant_role(&user, &role);
+
+        // The admin authorized the grant.
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, admin);
+
+        assert!(client.get_roles(&user).contains(&role));
+        assert!(client.get_role_members(&role).contains(&user));
+        assert!(client.has_permission(&user, &perm));
+        // Only the named account receives the role.
+        assert!(!client.get_roles(&bystander).contains(&role));
+        assert!(!client.has_permission(&bystander, &perm));
+    }
+
+    #[test]
+    fn test_grant_role_rejects_unknown_role() {
+        let (env, client, _admin) = setup();
+        let user = Address::generate(&env);
+        let result = client.try_grant_role(&user, &symbol_short!("nope"));
+        assert_eq!(result, Err(Ok(MuxPermissionsError::RoleNotFound)));
+        assert_eq!(client.get_roles(&user).len(), 0);
+    }
+
+    #[test]
+    fn test_grant_role_requires_admin_auth() {
+        let (env, client, _admin) = setup();
+        let (role, _perm) = setup_role(&env, &client);
+        let user = Address::generate(&env);
+
+        env.set_auths(&[]);
+        assert!(client.try_grant_role(&user, &role).is_err());
+        assert!(!client.get_roles(&user).contains(&role));
+    }
+
+    #[test]
+    fn test_grant_role_before_initialize_fails() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let result = client.try_grant_role(&Address::generate(&env), &symbol_short!("auditor"));
+        assert_eq!(result, Err(Ok(MuxPermissionsError::NotInitialized)));
+    }
+
+    #[test]
+    fn test_revoke_role_revokes_role_from_account() {
+        let (env, client, admin) = setup();
+        let (role, perm) = setup_role(&env, &client);
+        let user = Address::generate(&env);
+        let other = Address::generate(&env);
+        client.grant_role(&user, &role);
+        client.grant_role(&other, &role);
+
+        client.revoke_role(&user, &role);
+
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, admin);
+
+        assert!(!client.get_roles(&user).contains(&role));
+        assert!(!client.get_role_members(&role).contains(&user));
+        assert!(!client.has_permission(&user, &perm));
+        // Only the named account loses the role.
+        assert!(client.get_role_members(&role).contains(&other));
+        assert!(client.has_permission(&other, &perm));
+    }
+
+    #[test]
+    fn test_revoke_role_twice_fails_with_account_not_in_role() {
+        let (env, client, _admin) = setup();
+        let (role, _perm) = setup_role(&env, &client);
+        let user = Address::generate(&env);
+        client.grant_role(&user, &role);
+        client.revoke_role(&user, &role);
+
+        let result = client.try_revoke_role(&user, &role);
+        assert_eq!(result, Err(Ok(MuxPermissionsError::AccountNotInRole)));
+    }
+
+    #[test]
+    fn test_revoke_role_requires_admin_auth() {
+        let (env, client, _admin) = setup();
+        let (role, perm) = setup_role(&env, &client);
+        let user = Address::generate(&env);
+        client.grant_role(&user, &role);
+
+        env.set_auths(&[]);
+        assert!(client.try_revoke_role(&user, &role).is_err());
+        assert!(client.get_roles(&user).contains(&role));
+        assert!(client.has_permission(&user, &perm));
+    }
 }
 
 // ── Documented-contract tests: create_role / check_permission_inner ─────────
