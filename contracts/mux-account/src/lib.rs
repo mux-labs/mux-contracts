@@ -1186,6 +1186,37 @@ mod tests {
     }
 
     #[test]
+    fn test_nonce_starts_at_zero_and_tracks_executions() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        assert_eq!(client.nonce(), 0_u64);
+
+        let target = env.register_contract(None, ExecuteTarget);
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &10_u32);
+
+        // The value reported by `nonce()` is the one the next execution must supply.
+        let current = client.nonce();
+        client.execute(
+            &target,
+            &symbol_short!("ping"),
+            &Vec::new(&env),
+            &asset,
+            &1_i128,
+            &current,
+        );
+        assert_eq!(client.nonce(), current + 1);
+    }
+
+    #[test]
+    fn test_nonce_requires_initialization() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxAccount);
+        let client = MuxAccountClient::new(&env, &contract_id);
+        assert_eq!(client.try_nonce(), Err(Ok(MuxAccountError::NotInitialized)));
+    }
+
+    #[test]
     fn test_initialize_emits_event() {
         let (env, client, owner, _cid) = setup();
         let guardians: Vec<Address> = Vec::new(&env);
