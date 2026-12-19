@@ -474,6 +474,26 @@ mod tests {
     }
 
     #[test]
+    fn test_get_policy_returns_spend_limit_for_account_asset_pair() {
+        // get_policy must return the spend limit stored for the exact
+        // account/asset pair, and must not leak it to another pair.
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+        let other_asset = Address::generate(&env);
+        client.set_policy(&account, &asset, &1000, &17280);
+
+        let policy = client.get_policy(&account, &asset);
+        assert_eq!(policy.limit, 1000);
+        assert_eq!(policy.asset, asset);
+
+        assert_eq!(
+            client.try_get_policy(&account, &other_asset),
+            Err(Ok(SpendingPolicyError::PolicyNotFound))
+        );
+    }
+
+    #[test]
     fn test_set_policy_overwrites_existing() {
         let (env, client, _) = setup();
         let account = Address::generate(&env);
