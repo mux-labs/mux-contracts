@@ -368,6 +368,42 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin_emits_init_and_rejects_reinit() {
+        // Doc: "Initialise the contract and set the admin address.
+        // Fails with [RegistryError::AlreadyInitialized] if called more than once.
+        // Emits: init"
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxRegistry);
+        let client = MuxRegistryClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        assert_eq!(client.try_initialize(&admin), Ok(Ok(())));
+
+        // Admin address is set.
+        let stored_admin: Address = env.as_contract(&contract_id, || {
+            env.storage().instance().get(&DataKey::Admin).unwrap()
+        });
+        assert_eq!(stored_admin, admin);
+
+        // Emits: init (mux_reg, init) with admin payload.
+        let events = env.events().all();
+        let init_event = events.iter().find(|(_, topics, _)| {
+            Symbol::from_val(&env, &topics.get(0).unwrap()) == symbol_short!("mux_reg")
+                && Symbol::from_val(&env, &topics.get(1).unwrap()) == symbol_short!("init")
+        });
+        let (_, _, data) = init_event.expect("init event");
+        let payload = Address::from_val(&env, &data);
+        assert_eq!(payload, admin);
+
+        // Fails with AlreadyInitialized if called more than once.
+        assert_eq!(
+            client.try_initialize(&admin),
+            Err(Ok(MuxRegistryError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
     fn test_register_and_get() {
         let (env, client, _) = setup();
         let name = symbol_short!("account");
