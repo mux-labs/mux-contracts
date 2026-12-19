@@ -737,6 +737,23 @@ mod tests {
     }
 
     #[test]
+    fn test_estimate_fees_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        // Documented behavior: fee in stroops for a batch of the given size.
+        let op_count: u32 = 3;
+        let fee = client.estimate_fees(&op_count);
+        assert_eq!(fee, op_count * FEE_PER_OP);
+
+        // Documented behavior: Err(BatchTooLarge) when op_count exceeds max_batch_size.
+        let too_large = client.try_estimate_fees(&(MAX_BATCH_SIZE + 1));
+        assert_eq!(too_large, Err(Ok(MuxBatcherError::BatchTooLarge)));
+    }
+
+    #[test]
     fn test_empty_batch_rejected() {
         let env = Env::default();
         env.mock_all_auths();

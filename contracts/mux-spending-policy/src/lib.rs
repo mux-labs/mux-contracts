@@ -382,6 +382,29 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin_that_may_manage_policies() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxSpendingPolicy);
+        let client = MuxSpendingPolicyClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        assert!(client.try_initialize(&admin).is_ok());
+
+        // The documented behavior: the admin address passed to `initialize`
+        // is stored and may manage policies.
+        let stored: Address = env.as_contract(&contract_id, || {
+            env.storage().instance().get(&DataKey::Admin).unwrap()
+        });
+        assert_eq!(stored, admin);
+
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+        assert!(client.try_set_policy(&account, &asset, &1000, &17280).is_ok());
+        assert_eq!(client.get_policy(&account, &asset).limit, 1000);
+    }
+
+    #[test]
     fn test_set_policy_requires_admin_auth() {
         // Deliberately omit mock_all_auths — admin.require_auth() must reject.
         let env = Env::default();
@@ -647,6 +670,53 @@ mod tests {
         assert_ne!(result, Err(Ok(SpendingPolicyError::InvalidPeriod)));
         assert!(client.try_get_policy(&account, &asset).is_err());
         assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn test_check_spend_documented_behavior() {
+        // Ok within limit, Err(SpendLimitExceeded) over limit, Err(PolicyNotFound)
+        // with no policy, expired-window reset persisted, and invalid input.
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        // No policy configured yet.
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &1),
+            Err(Ok(SpendingPolicyError::PolicyNotFound))
+        );
+
+        client.set_policy(&account, &asset, &1000, &100);
+
+        // Non-positive amounts are invalid input.
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &0),
+            Err(Ok(SpendingPolicyError::InvalidInput))
+        );
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &-5),
+            Err(Ok(SpendingPolicyError::InvalidInput))
+        );
+
+        // Within limit: Ok and the spend is recorded.
+        assert!(client.try_check_spend(&account, &asset, &600).is_ok());
+        assert_eq!(client.get_policy(&account, &asset).spent, 600);
+
+        // Over limit: rejected and the spent counter is unchanged.
+        assert_eq!(
+            client.try_check_spend(&account, &asset, &401),
+            Err(Ok(SpendingPolicyError::SpendLimitExceeded))
+        );
+        assert_eq!(client.get_policy(&account, &asset).spent, 600);
+
+        // Expired window: spent resets and the new window is persisted.
+        let before = client.get_policy(&account, &asset);
+        env.ledger()
+            .with_mut(|li| li.sequence_number = before.reset_ledger);
+        assert!(client.try_check_spend(&account, &asset, &900).is_ok());
+        let after = client.get_policy(&account, &asset);
+        assert_eq!(after.spent, 900);
+        assert!(after.reset_ledger > before.reset_ledger);
     }
 
     #[test]
