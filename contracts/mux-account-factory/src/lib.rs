@@ -1236,6 +1236,61 @@ mod tests {
         assert_eq!(client.account_count(), 0);
     }
 
+    /// Holds `simulate_deploy_with_metadata` to its documented behavior:
+    /// dry-run enforces the same cap as deploy and validates metadata size
+    /// limits; no storage is written and no events are emitted. Named failure
+    /// paths: MetadataTooLarge and TooManyAccounts.
+    #[test]
+    fn test_simulate_deploy_with_metadata_documented_behavior() {
+        use soroban_sdk::testutils::Events;
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let account_addr = Address::generate(&env);
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Test");
+        let author = String::from_str(&env, "test");
+
+        // Dry-run succeeds with same return value semantics as deploy preflight.
+        let simulated = client.simulate_deploy_with_metadata(
+            &owner,
+            &account_addr,
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(simulated, account_addr);
+
+        // No storage written and no events emitted.
+        assert!(client.get_accounts(&owner).is_empty());
+        assert_eq!(client.account_count(), 0);
+        assert_eq!(env.events().all().len(), 0);
+
+        // Failure path (named): metadata size limit validation.
+        let too_long_desc = String::from_str(&env, "d".repeat(257).as_str());
+        let err = client.try_simulate_deploy_with_metadata(
+            &owner,
+            &account_addr,
+            &version,
+            &too_long_desc,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::MetadataTooLarge)));
+
+        // Failure path (named): enforces same Accounts vec cap as deploy.
+        env.budget().reset_unlimited();
+        for _ in 0..64 {
+            client.deploy_account(&owner, &Address::generate(&env));
+        }
+        let err = client.try_simulate_deploy_with_metadata(
+            &owner,
+            &Address::generate(&env),
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::TooManyAccounts)));
+    }
+
     // ── symbol_short length audit (#496) ─────────────────────────────────────
 
     #[test]
