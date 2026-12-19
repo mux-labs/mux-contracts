@@ -64,6 +64,27 @@ describe("account-invoke example — getOwner (#936)", () => {
 
     await expect(getOwner(CONTRACT_ID)).rejects.toThrow(/not a valid Stellar address/);
   });
+
+  it("reads the owner via simulation only: no fee, no signing, throwaway source", async () => {
+    const valid = Keypair.random().publicKey();
+    ownerMock.mockResolvedValue(Address.fromString(valid));
+    clientCtorMock.mockReset();
+
+    await getOwner(CONTRACT_ID);
+
+    expect(clientCtorMock).toHaveBeenCalledTimes(1);
+    const opts = clientCtorMock.mock.calls[0][0];
+    expect(opts.contractId).toBe(CONTRACT_ID);
+    expect(typeof opts.rpcUrl).toBe("string");
+    expect(typeof opts.networkPassphrase).toBe("string");
+
+    expect(ownerMock).toHaveBeenCalledTimes(1);
+    const args = ownerMock.mock.calls[0];
+    expect(args).toHaveLength(1);
+    const source = args[0];
+    expect(source).toBeInstanceOf(Keypair);
+    expect(source.publicKey()).not.toBe(valid);
+  });
 });
 
 describe("account-invoke example — initializeAccount (#1271)", () => {

@@ -716,6 +716,31 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        // Documented behavior: initialize with an admin address.
+        assert!(client.try_initialize(&admin).is_ok());
+
+        // The admin address is persisted and used for admin-gated calls.
+        let stored: Address = env.as_contract(&contract_id, || {
+            env.storage().instance().get(&DataKey::Admin).unwrap()
+        });
+        assert_eq!(stored, admin);
+        assert!(client.try_create_role(&symbol_short!("editor"), &Vec::new(&env)).is_ok());
+
+        // Re-initializing is rejected.
+        assert_eq!(
+            client.try_initialize(&admin),
+            Err(Ok(MuxPermissionsError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
     fn test_initialize_emits_event() {
         let env = Env::default();
         env.mock_all_auths();
@@ -761,6 +786,23 @@ mod tests {
         let (_env, client, _admin) = setup();
         client.set_admin_threshold(&3);
         assert_eq!(client.get_admin_threshold(), 3);
+    }
+
+    #[test]
+    fn test_get_pending_admins_returns_all_candidates() {
+        let (env, client, _admin) = setup();
+        // No candidates proposed yet: documented behavior is an empty list.
+        assert_eq!(client.get_pending_admins(), Vec::new(&env));
+
+        let first = Address::generate(&env);
+        let second = Address::generate(&env);
+        client.propose_admin(&first);
+        client.propose_admin(&second);
+
+        let pending = client.get_pending_admins();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.contains(&first));
+        assert!(pending.contains(&second));
     }
 
     #[test]
@@ -830,6 +872,84 @@ mod tests {
             result.is_err(),
             "upgrade must reject when admin auth is absent"
         );
+    }
+
+    /// Issue #1275: `upgrade` must be admin-only, must preserve instance
+    /// storage (admin, roles, pending admin state) and must extend the
+    /// instance storage TTL.
+    #[test]
+    fn test_upgrade_preserves_instance_storage_and_extends_ttl() {
+        use soroban_sdk::testutils::storage::Instance as _;
+        use soroban_sdk::testutils::Ledger as _;
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        // Seed roles and pending-admin state in instance storage.
+        let user = Address::generate(&env);
+        let role = symbol_short!("operator");
+        let perm = symbol_short!("execute");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&candidate);
+
+        // Age the instance storage so the TTL extension is observable.
+        env.ledger().with_mut(|li| {
+            li.sequence_number += 1_000;
+        });
+        let ttl_before = env.as_contract(&contract_id, || {
+            env.storage().instance().get_ttl()
+        });
+
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+        assert!(client.try_upgrade(&fake_hash).is_ok());
+
+        // Instance storage preserved across the upgrade.
+        env.as_contract(&contract_id, || {
+            let stored: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::Admin)
+                .unwrap();
+            assert_eq!(stored, admin, "admin must be preserved across upgrade");
+            let members: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RoleMembers(role.clone()))
+                .unwrap();
+            assert!(members.contains(&user), "role members must be preserved");
+            let stored_perms: Vec<Symbol> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RolePermissions(role.clone()))
+                .unwrap();
+            assert!(stored_perms.contains(&perm), "role permissions must be preserved");
+            let pending: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::PendingAdmins)
+                .unwrap();
+            assert!(pending.contains(&candidate), "pending admins must be preserved");
+        });
+        assert!(client.has_permission(&user, &perm));
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // TTL extended to TTL_EXTEND_TO.
+        let ttl_after = env.as_contract(&contract_id, || {
+            env.storage().instance().get_ttl()
+        });
+        assert!(
+            ttl_after > ttl_before,
+            "upgrade must extend the instance storage TTL"
+        );
+        assert_eq!(ttl_after, TTL_EXTEND_TO);
     }
 
     #[test]
@@ -1050,6 +1170,39 @@ mod tests {
         let ghost = Address::generate(&env);
         let result = client.try_approve_admin(&admin, &ghost);
         assert!(result.is_err());
+    }
+
+    // ── Issue #1281 — approve_admin documented behavior ─────────────────────────
+
+    #[test]
+    fn test_approve_admin_promotes_at_threshold_and_removes_from_pending() {
+        let (env, client, admin) = setup();
+        client.set_admin_threshold(&2_u32);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&candidate);
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // First approval: below threshold, candidate stays pending.
+        client.approve_admin(&admin, &candidate);
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // Second approval reaches the threshold: candidate is promoted and
+        // removed from the pending list.
+        let second_approver = Address::generate(&env);
+        client.approve_admin(&second_approver, &candidate);
+        assert!(!client.get_pending_admins().contains(&candidate));
+
+        // The promoted admin is now the contract admin: admin-only calls
+        // authorized by the candidate succeed.
+        assert!(client.try_set_admin_threshold(&3_u32).is_ok());
+    }
+
+    #[test]
+    fn test_approve_admin_rejects_non_pending_candidate() {
+        let (env, client, admin) = setup();
+        let ghost = Address::generate(&env);
+        let result = client.try_approve_admin(&admin, &ghost);
+        assert_eq!(result, Err(Ok(MuxPermissionsError::AdminNotFound)));
     }
 
     // ── Issue #439 — Admin threshold getter ─────────────────────────────────────
@@ -1314,6 +1467,51 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(topic_action(&env, &events, 1), symbol_short!("meta_set"));
     }
+
+    /// Focused test for the documented `set_metadata` contract (#1283):
+    /// admin-only access, overwriting previously stored metadata, and emitting
+    /// a `meta_set` audit event.
+    #[test]
+    fn test_set_metadata_documented_behavior() {
+        // Admin-only: without admin auth the call must fail closed.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let meta = RegistryMeta {
+            name: String::from_str(&env, "registry"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        assert!(client.try_set_metadata(&meta).is_err());
+        assert!(client.get_metadata().is_none());
+
+        // With admin auth: overwrites previous metadata and emits `meta_set`.
+        let (env, client, _admin) = setup();
+        let meta1 = RegistryMeta {
+            name: String::from_str(&env, "v1"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        let meta2 = RegistryMeta {
+            name: String::from_str(&env, "v2"),
+            version: String::from_str(&env, "2.0.0"),
+            description: String::from_str(&env, "second"),
+        };
+        client.set_metadata(&meta1);
+        client.set_metadata(&meta2);
+        let stored = client.get_metadata().unwrap();
+        assert_eq!(stored.name, meta2.name);
+        assert_eq!(stored.version, meta2.version);
+        assert_eq!(stored.description, meta2.description);
+
+        let events = env.events().all();
+        // init + meta_set (first) + meta_set (overwrite)
+        assert_eq!(events.len(), 3);
+        assert_eq!(topic_action(&env, &events, 1), symbol_short!("meta_set"));
+        assert_eq!(topic_action(&env, &events, 2), symbol_short!("meta_set"));
+    }
 }
 
 // ── Integration tests (closes #275, #691) ─────────────────────────────────────
@@ -1516,6 +1714,35 @@ mod integration_tests {
         assert!(pending.contains(&candidate_b));
     }
 
+    /// propose_admin is documented as admin-only and must add the proposed
+    /// address to the pending list. A non-admin caller must be rejected and
+    /// must not mutate the pending list.
+    #[test]
+    fn test_propose_admin_is_admin_only_and_adds_to_pending_list() {
+        let (env, client, _admin, _contract_id) = setup_integration();
+        let candidate = Address::generate(&env);
+
+        // Admin call succeeds and records the candidate as pending.
+        client.propose_admin(&candidate);
+        assert!(
+            client.get_pending_admins().contains(&candidate),
+            "propose_admin must add the proposed address to the pending list"
+        );
+
+        // A non-admin caller must be rejected and must not add to the list.
+        let other_candidate = Address::generate(&env);
+        env.set_auths(&[]);
+        let res = client.try_propose_admin(&other_candidate);
+        assert!(
+            res.is_err(),
+            "propose_admin must reject a caller that is not the admin"
+        );
+        assert!(
+            !client.get_pending_admins().contains(&other_candidate),
+            "a rejected propose_admin must not add to the pending list"
+        );
+    }
+
     // ── symbol_short length audit (#496) ─────────────────────────────────────
 
     #[test]
@@ -1570,6 +1797,38 @@ mod integration_tests {
         assert_eq!(env.events().all().len(), events_before);
     }
 
+    /// #1277 — `check_permission_strict` must return `Ok(())` when the account
+    /// holds the permission and `Err(Unauthorized)` otherwise, and must be
+    /// strictly read-only: no state mutation and no event emission on either
+    /// path.
+    #[test]
+    fn test_check_permission_strict_is_read_only_and_typed() {
+        let (env, client, _admin) = setup();
+        let user = Address::generate(&env);
+        let role = symbol_short!("editor");
+        let perm = symbol_short!("write");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+
+        let events_before = env.events().all().len();
+        let roles_before = client.get_roles(&user);
+
+        // Success path: the account holds the permission.
+        assert_eq!(client.try_check_permission_strict(&user, &perm), Ok(Ok(())));
+
+        // Failure path: the account does not hold the permission.
+        assert_eq!(
+            client.try_check_permission_strict(&user, &symbol_short!("delete")),
+            Err(Ok(MuxPermissionsError::Unauthorized))
+        );
+
+        // Read-only: neither path emits events or mutates stored roles.
+        assert_eq!(env.events().all().len(), events_before);
+        assert_eq!(client.get_roles(&user), roles_before);
+    }
+
     #[test]
     fn test_has_permission_emits_perm_ok_on_grant_only() {
         let (env, client, _admin) = setup();
@@ -1596,20 +1855,35 @@ mod integration_tests {
     }
 }
 
-// ── Documented read-only getters (#1353, #1354, #1355) ───────────────────────
+// ── Documented-contract tests: create_role / check_permission_inner ─────────
 
 #[cfg(test)]
-mod getter_doc_tests {
+mod documented_contract_tests {
     use super::*;
-    use soroban_sdk::{symbol_short, testutils::Address as _, Env, String, Vec};
+    use soroban_sdk::{
+        symbol_short,
+        testutils::{Address as _, Events},
+        Env, Vec,
+    };
 
-    fn setup() -> (Env, MuxPermissionsClient<'static>) {
+    fn setup() -> (Env, MuxPermissionsClient<'static>, Address) {
         let env = Env::default();
         env.mock_all_auths();
         let contract_id = env.register_contract(None, MuxPermissions);
         let client = MuxPermissionsClient::new(&env, &contract_id);
-        client.initialize(&Address::generate(&env));
-        (env, client)
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        (env, client, contract_id)
+    }
+
+    fn inner(env: &Env, contract_id: &Address, account: &Address, perm: &Symbol) -> bool {
+        env.as_contract(contract_id, || {
+            MuxPermissions::check_permission_inner(env, account, perm)
+        })
     }
 
     fn role(env: &Env, client: &MuxPermissionsClient, name: Symbol) -> Symbol {
@@ -1619,10 +1893,101 @@ mod getter_doc_tests {
         name
     }
 
+    /// create_role: "Create a new role with an initial permission set."
+    #[test]
+    fn create_role_stores_initial_permission_set_with_no_members() {
+        let (env, client, contract_id) = setup();
+        let role = symbol_short!("auditor");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(symbol_short!("read"));
+        perms.push_back(symbol_short!("export"));
+
+        client.create_role(&role, &perms);
+
+        // The role exists and starts with no members.
+        assert_eq!(client.get_role_members(&role).len(), 0);
+
+        // The stored permission set is exactly the initial one.
+        let stored: Vec<Symbol> = env.as_contract(&contract_id, || {
+            env.storage()
+                .instance()
+                .get(&DataKey::RolePermissions(role.clone()))
+                .unwrap()
+        });
+        assert_eq!(stored, perms);
+
+        // A member granted the role gains exactly those permissions.
+        let user = Address::generate(&env);
+        client.grant_role(&user, &role);
+        assert!(client.has_permission(&user, &symbol_short!("read")));
+        assert!(client.has_permission(&user, &symbol_short!("export")));
+        assert!(!client.has_permission(&user, &symbol_short!("delete")));
+    }
+
+    #[test]
+    fn create_role_fails_before_initialize() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let res = client.try_create_role(&symbol_short!("r"), &Vec::new(&env));
+        assert_eq!(res, Err(Ok(MuxPermissionsError::NotInitialized)));
+    }
+
+    #[test]
+    fn create_role_requires_admin_auth() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&admin);
+        env.set_auths(&[]);
+        let res = client.try_create_role(&symbol_short!("r"), &Vec::new(&env));
+        assert!(res.is_err());
+    }
+
+    /// check_permission_inner: true iff any held role grants the permission,
+    /// and it never emits events.
+    #[test]
+    fn check_permission_inner_checks_any_role_without_emitting() {
+        let (env, client, contract_id) = setup();
+        let user = Address::generate(&env);
+
+        let mut reader: Vec<Symbol> = Vec::new(&env);
+        reader.push_back(symbol_short!("read"));
+        let mut writer: Vec<Symbol> = Vec::new(&env);
+        writer.push_back(symbol_short!("write"));
+        client.create_role(&symbol_short!("reader"), &reader);
+        client.create_role(&symbol_short!("writer"), &writer);
+
+        // No roles: denied.
+        let before = env.events().all().len();
+        assert!(!inner(&env, &contract_id, &user, &symbol_short!("read")));
+
+        client.grant_role(&user, &symbol_short!("reader"));
+        client.grant_role(&user, &symbol_short!("writer"));
+
+        let before_checks = env.events().all().len();
+        // Granted via the second role as well as the first.
+        assert!(inner(&env, &contract_id, &user, &symbol_short!("read")));
+        assert!(inner(&env, &contract_id, &user, &symbol_short!("write")));
+        // Not held through any role.
+        assert!(!inner(&env, &contract_id, &user, &symbol_short!("admin")));
+        // No events emitted by the inner check on any path.
+        assert_eq!(env.events().all().len(), before_checks);
+        let _ = before;
+
+        // After revoking a role, its permissions are no longer held.
+        client.revoke_role(&user, &symbol_short!("writer"));
+        assert!(!inner(&env, &contract_id, &user, &symbol_short!("write")));
+        assert!(inner(&env, &contract_id, &user, &symbol_short!("read")));
+    }
+
     /// #1353: get_roles returns all roles held by an account.
     #[test]
     fn get_roles_returns_every_role_held_by_account() {
-        let (env, client) = setup();
+        let (env, client, _contract_id) = setup();
         let user = Address::generate(&env);
         let other = Address::generate(&env);
         let a = role(&env, &client, symbol_short!("auditor"));
@@ -1643,7 +2008,7 @@ mod getter_doc_tests {
     /// disappear from the result.
     #[test]
     fn get_roles_is_empty_for_unknown_and_tracks_revocation() {
-        let (env, client) = setup();
+        let (env, client, _contract_id) = setup();
         let user = Address::generate(&env);
         assert_eq!(client.get_roles(&user).len(), 0);
 
@@ -1656,7 +2021,7 @@ mod getter_doc_tests {
     /// #1354: get_role_members returns all members of a role.
     #[test]
     fn get_role_members_returns_every_member() {
-        let (env, client) = setup();
+        let (env, client, _contract_id) = setup();
         let r = role(&env, &client, symbol_short!("operator"));
         assert_eq!(client.get_role_members(&r).len(), 0);
 
@@ -1681,7 +2046,7 @@ mod getter_doc_tests {
     /// #1354: an unknown role is a typed `RoleNotFound` error, not an empty list.
     #[test]
     fn get_role_members_unknown_role_fails_with_role_not_found() {
-        let (_env, client) = setup();
+        let (_env, client, _contract_id) = setup();
         assert_eq!(
             client.try_get_role_members(&symbol_short!("ghost")),
             Err(Ok(MuxPermissionsError::RoleNotFound))
@@ -1691,7 +2056,7 @@ mod getter_doc_tests {
     /// #1355: get_metadata is `None` until set.
     #[test]
     fn get_metadata_is_none_when_unset() {
-        let (_env, client) = setup();
+        let (_env, client, _contract_id) = setup();
         assert_eq!(client.get_metadata(), None);
     }
 
@@ -1699,7 +2064,7 @@ mod getter_doc_tests {
     /// an overwrite.
     #[test]
     fn get_metadata_returns_current_stored_value() {
-        let (env, client) = setup();
+        let (env, client, _contract_id) = setup();
         let first = RegistryMeta {
             name: String::from_str(&env, "mux-testnet-perm"),
             version: String::from_str(&env, "1.0.0"),
