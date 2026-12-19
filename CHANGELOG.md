@@ -17,6 +17,10 @@
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **bindings**: Tests pinning `initializeAccount` to its documented behavior (owner keypair is the caller and owner, guardians forwarded).
+- **mux-permissions**: Test pinning `stored_admin` to read the admin directly from instance storage.
+- **mux-wallet-registry**: Rust tests pinning `get_wallet` to return the registered address and `WalletNotFound` for unknown names.
+- **mux-wallet-registry**: Rust test pinning `initialize` to record the owner, require owner auth, and return `AlreadyInitialized` on a second call.
+- **mux-wallet-registry**: Rust tests pinning `require_owner` to its documented behavior (stored owner auth, `NotInitialized` when uninitialized).
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
