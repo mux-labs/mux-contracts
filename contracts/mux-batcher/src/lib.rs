@@ -754,6 +754,35 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_documented_behavior() {
+        // Documented behavior (#1303): a batcher that is never initialized has
+        // no upgrade path — `upgrade` returns `NotInitialized` — while batching
+        // itself never required an admin and still works.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        // Uninitialized: upgrade fails closed with NotInitialized.
+        let wasm_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let upgrade = client.try_upgrade(&wasm_hash);
+        assert_eq!(upgrade, Err(Ok(MuxBatcherError::NotInitialized)));
+
+        // Uninitialized: batching still works without an admin.
+        let caller = Address::generate(&env);
+        let ops = make_nop_ops(&env, 1);
+        assert!(client.try_execute_batch(&caller, &ops).is_ok());
+
+        // initialize() records the admin and succeeds once.
+        let admin = Address::generate(&env);
+        assert!(client.try_initialize(&admin).is_ok());
+        assert_eq!(
+            client.try_initialize(&admin),
+            Err(Ok(MuxBatcherError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
     fn test_empty_batch_rejected() {
         let env = Env::default();
         env.mock_all_auths();
