@@ -15,6 +15,7 @@
 - **mux-batcher**: `estimate_fees(op_count)` entrypoint reading the stored fee with fallback to the compile-time default (100 stroops).
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
+- **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
