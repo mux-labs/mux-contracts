@@ -1470,6 +1470,92 @@ mod tests {
     }
 
     #[test]
+    fn test_compute_spend_update_validates_without_writing_storage() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+        let before = recorded_limit(&env, &cid, &asset);
+
+        // A spend within the limit returns the record it would produce.
+        let updated = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 400_i128)
+        });
+        let updated = updated.unwrap();
+        assert_eq!(updated.spent, 400_i128);
+        assert_eq!(updated.amount, before.amount);
+        assert_eq!(updated.reset_ledger, before.reset_ledger);
+
+        // ...but nothing is written to storage.
+        assert_eq!(recorded_limit(&env, &cid, &asset), before);
+
+        // A spend that would exceed the limit is rejected.
+        let over = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 1001_i128)
+        });
+        assert_eq!(over, Err(MuxAccountError::SpendLimitExceeded));
+        assert_eq!(recorded_limit(&env, &cid, &asset), before);
+
+        // A non-positive spend is rejected.
+        let zero = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 0_i128)
+        });
+        assert_eq!(zero, Err(MuxAccountError::InvalidAmount));
+
+        // The overflow path named in the comment: spent + spend > i128::MAX.
+        let max_asset = Address::generate(&env);
+        client.set_spend_limit(&max_asset, &i128::MAX, &100_u32);
+        env.as_contract(&cid, || {
+            env.storage().instance().set(
+                &DataKey::SpendLimit(max_asset.clone()),
+                &SpendLimit {
+                    asset: max_asset.clone(),
+                    amount: i128::MAX,
+                    period_ledgers: 100_u32,
+                    spent: i128::MAX,
+                    reset_ledger: env.ledger().sequence().saturating_add(100_u32),
+                },
+            );
+        });
+        let overflow = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &max_asset, 1_i128)
+        });
+        assert_eq!(overflow, Err(MuxAccountError::ArithmeticOverflow));
+    }
+
+    #[test]
+    fn test_compute_spend_update_rolls_period_over_without_writing_storage() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &100_u32);
+        let reset_ledger = recorded_limit(&env, &cid, &asset).reset_ledger;
+
+        client.debit_spend(&asset, &80_i128);
+        let before = recorded_limit(&env, &cid, &asset);
+        assert_eq!(before.spent, 80_i128);
+
+        // One ledger before the boundary the period has not rolled over.
+        env.ledger().with_mut(|l| l.sequence_number = reset_ledger - 1);
+        let not_rolled = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 30_i128)
+        });
+        assert_eq!(not_rolled, Err(MuxAccountError::SpendLimitExceeded));
+
+        // At `reset_ledger` the counter restarts from zero.
+        env.ledger().with_mut(|l| l.sequence_number = reset_ledger);
+        let rolled = env.as_contract(&cid, || {
+            MuxAccount::compute_spend_update(&env, &asset, 30_i128)
+        });
+        let rolled = rolled.unwrap();
+        assert_eq!(rolled.spent, 30_i128);
+        assert_eq!(rolled.reset_ledger, reset_ledger + 100);
+
+        // The rollover is only returned, never persisted.
+        assert_eq!(recorded_limit(&env, &cid, &asset), before);
+    }
+
+    #[test]
     fn test_execute_enforces_spend_limit_before_invocation() {
         let (env, client, owner, _cid) = setup();
         client.initialize(&owner, &Vec::new(&env));
