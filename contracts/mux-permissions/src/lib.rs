@@ -1434,6 +1434,51 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(topic_action(&env, &events, 1), symbol_short!("meta_set"));
     }
+
+    /// Focused test for the documented `set_metadata` contract (#1283):
+    /// admin-only access, overwriting previously stored metadata, and emitting
+    /// a `meta_set` audit event.
+    #[test]
+    fn test_set_metadata_documented_behavior() {
+        // Admin-only: without admin auth the call must fail closed.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let meta = RegistryMeta {
+            name: String::from_str(&env, "registry"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        assert!(client.try_set_metadata(&meta).is_err());
+        assert!(client.get_metadata().is_none());
+
+        // With admin auth: overwrites previous metadata and emits `meta_set`.
+        let (env, client, _admin) = setup();
+        let meta1 = RegistryMeta {
+            name: String::from_str(&env, "v1"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        let meta2 = RegistryMeta {
+            name: String::from_str(&env, "v2"),
+            version: String::from_str(&env, "2.0.0"),
+            description: String::from_str(&env, "second"),
+        };
+        client.set_metadata(&meta1);
+        client.set_metadata(&meta2);
+        let stored = client.get_metadata().unwrap();
+        assert_eq!(stored.name, meta2.name);
+        assert_eq!(stored.version, meta2.version);
+        assert_eq!(stored.description, meta2.description);
+
+        let events = env.events().all();
+        // init + meta_set (first) + meta_set (overwrite)
+        assert_eq!(events.len(), 3);
+        assert_eq!(topic_action(&env, &events, 1), symbol_short!("meta_set"));
+        assert_eq!(topic_action(&env, &events, 2), symbol_short!("meta_set"));
+    }
 }
 
 // ── Integration tests (closes #275, #691) ─────────────────────────────────────

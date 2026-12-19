@@ -18,6 +18,7 @@
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **mux-batcher**: Focused test pinning `set_registry_metadata` documented behavior (`NotInitialized`, single write, `MetadataAlreadySet`).
+- **mux-permissions**: Focused test pinning `set_metadata` documented behavior (admin-only, overwrite, `meta_set` event).
 - **mux-account**: Focused `execute` test asserting checks-effects-interactions ordering (up-front spend check with no storage write, target invoked before the debit is persisted, debit written after the call returns).
 - **mux-permissions**: Focused `get_pending_admins` test asserting it returns all pending admin candidates (empty when none, all proposed candidates otherwise).
 - **mux-account**: Rust tests pinning `compute_spend_update` to its documented behavior (limit validation, no storage writes, period rollover, overflow path).
