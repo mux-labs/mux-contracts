@@ -1570,6 +1570,38 @@ mod integration_tests {
         assert_eq!(env.events().all().len(), events_before);
     }
 
+    /// #1277 — `check_permission_strict` must return `Ok(())` when the account
+    /// holds the permission and `Err(Unauthorized)` otherwise, and must be
+    /// strictly read-only: no state mutation and no event emission on either
+    /// path.
+    #[test]
+    fn test_check_permission_strict_is_read_only_and_typed() {
+        let (env, client, _admin) = setup();
+        let user = Address::generate(&env);
+        let role = symbol_short!("editor");
+        let perm = symbol_short!("write");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+
+        let events_before = env.events().all().len();
+        let roles_before = client.get_roles(&user);
+
+        // Success path: the account holds the permission.
+        assert_eq!(client.try_check_permission_strict(&user, &perm), Ok(Ok(())));
+
+        // Failure path: the account does not hold the permission.
+        assert_eq!(
+            client.try_check_permission_strict(&user, &symbol_short!("delete")),
+            Err(Ok(MuxPermissionsError::Unauthorized))
+        );
+
+        // Read-only: neither path emits events or mutates stored roles.
+        assert_eq!(env.events().all().len(), events_before);
+        assert_eq!(client.get_roles(&user), roles_before);
+    }
+
     #[test]
     fn test_has_permission_emits_perm_ok_on_grant_only() {
         let (env, client, _admin) = setup();

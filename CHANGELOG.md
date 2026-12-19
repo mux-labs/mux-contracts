@@ -4,6 +4,7 @@
 
 ### Added
 
+- **mux-permissions**: Focused test pinning `check_permission_strict` documented behavior (`Ok(())` on held permission, `Unauthorized` otherwise, no state mutation or events).
 - **mux-registry**: `TooManyContracts` error and 128-contract cap enforced in `register()`.
 - **mux-registry**: `check_version(name, expected)` read-only query that returns `bool` without mutating storage.
 - **mux-registry**: `register_with_metadata(name, version, description, author)` and `get_metadata(name)` for contract metadata.
