@@ -1518,4 +1518,29 @@ mod integration_tests {
         // Read-only: no events on either path.
         assert_eq!(env.events().all().len(), events_before);
     }
+
+    #[test]
+    fn test_has_permission_emits_perm_ok_on_grant_only() {
+        let (env, client, _admin) = setup();
+        let user = Address::generate(&env);
+        let role = symbol_short!("editor");
+        let perm = symbol_short!("write");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+
+        // Denial: returns false and emits no event.
+        let events_before = env.events().all().len();
+        assert!(!client.has_permission(&user, &symbol_short!("delete")));
+        assert_eq!(env.events().all().len(), events_before);
+
+        // Grant: returns true and emits exactly one `perm_ok` event.
+        let events_before = env.events().all().len();
+        assert!(client.has_permission(&user, &perm));
+        let events = env.events().all();
+        assert_eq!(events.len(), events_before + 1);
+        let last = events.last().unwrap();
+        assert_eq!(last.1.first().unwrap(), &symbol_short!("perm_ok").into());
+    }
 }
