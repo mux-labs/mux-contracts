@@ -1533,6 +1533,49 @@ mod tests {
     }
 
     #[test]
+    fn test_set_registry_metadata_documented_behavior() {
+        // Focused contract test for the documented behavior of
+        // set_registry_metadata: NotInitialized before initialize, a single
+        // successful write, and MetadataAlreadySet on any later call.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        let description = String::from_str(&env, "Multi-operation batching contract");
+        let author = String::from_str(&env, "mux-labs");
+
+        // Documented failure path: NotInitialized before initialize.
+        assert_eq!(
+            client.try_set_registry_metadata(&description, &author),
+            Err(Ok(MuxBatcherError::NotInitialized))
+        );
+
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        // First call records the metadata.
+        assert!(client
+            .try_set_registry_metadata(&description, &author)
+            .is_ok());
+        let meta = client.get_registry_metadata().unwrap();
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+
+        // Documented failure path: MetadataAlreadySet on a second call, and the
+        // stored metadata is left untouched.
+        let other_description = String::from_str(&env, "spoofed description");
+        let other_author = String::from_str(&env, "attacker");
+        assert_eq!(
+            client.try_set_registry_metadata(&other_description, &other_author),
+            Err(Ok(MuxBatcherError::MetadataAlreadySet))
+        );
+        let meta = client.get_registry_metadata().unwrap();
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+    }
+
+    #[test]
     fn test_get_registry_metadata_before_set_returns_none() {
         let env = Env::default();
         let contract_id = env.register_contract(None, MuxBatcher);
