@@ -502,6 +502,58 @@ mod tests {
         );
     }
 
+    // ── link_contract_id ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_link_contract_id_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let linked = Address::generate(&env);
+
+        // No stored authorizer: initialize() was never called, yet the inline
+        // admin.require_auth() check is satisfied and the link succeeds.
+        assert!(client.try_link_contract_id(&admin, &linked).is_ok());
+        assert_eq!(client.get_contract_id(), Some(linked.clone()));
+
+        // The chosen authorizer is not stored and gains no privileges.
+        env.as_contract(&contract_id, || {
+            assert!(!env.storage().instance().has(&DataKey::Admin));
+        });
+
+        // Emits dlg_link on success.
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        assert_eq!(topic_action(&env, &events, 0), symbol_short!("dlg_link"));
+
+        // Write-once: a repeat call returns ContractIdAlreadySet and does not
+        // overwrite the stored address.
+        let other = Address::generate(&env);
+        assert_eq!(
+            client.try_link_contract_id(&admin, &other),
+            Err(Ok(MuxDelegationError::ContractIdAlreadySet))
+        );
+        assert_eq!(client.get_contract_id(), Some(linked));
+    }
+
+    #[test]
+    fn test_link_contract_id_requires_admin_auth() {
+        let env = Env::default(); // no mock_all_auths
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let linked = Address::generate(&env);
+
+        let result = client.try_link_contract_id(&admin, &linked);
+        assert!(
+            result.is_err(),
+            "link_contract_id must reject when admin auth is absent"
+        );
+        assert_eq!(client.get_contract_id(), None);
+    }
+
     // ── grant_delegate ────────────────────────────────────────────────────────
 
     #[test]
