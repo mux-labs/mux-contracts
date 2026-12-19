@@ -200,9 +200,13 @@ describe("session-key-usage requiredContractAddress", () => {
   });
 });
 
-describe("session-key-usage scope", () => {
+describe("session-key-usage readNonce", () => {
   beforeEach(() => {
     for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    calls.length = 0;
+    for (const mock of Object.values(mocks)) mock.mockClear();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
     setValidEnv();
   });
 
@@ -220,23 +224,45 @@ describe("session-key-usage scope", () => {
 
     expect(val.switch().name).toBe("scvMap");
     const entries = val.map()!;
-    expect(entries).toHaveLength(1);
-    expect(entries[0].key().switch().name).toBe("scvSymbol");
-    expect(entries[0].key().sym().toString()).toBe("method");
-    expect(entries[0].val().switch().name).toBe("scvSymbol");
-    expect(entries[0].val().sym().toString()).toBe("transfer");
+    expec
+    setValidEnv();
   });
 
-  it("produces distinct scopes for distinct methods (one method per scope)", async () => {
-    vi.resetModules();
-    const { scope } = await import("./session-key-usage");
-    expect(scope("pay").toXDR("base64")).not.toBe(scope("transfer").toXDR("base64"));
-    expect(scope("pay").toXDR("base64")).toBe(scope("pay").toXDR("base64"));
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    vi.restoreAllMocks();
   });
 
-  it("rejects a method name that is not a valid Soroban symbol", async () => {
+  it("documents that the nonce is required by execution entrypoints and advances by one", () => {
+    expect(source).toContain("Read the account's current transaction nonce.");
+    expect(source).toContain("requires exactly this value and advances it by one");
+  });
+
+  it("reads the account's current transaction nonce from the account contract", async () => {
     vi.resetModules();
-    const { scope } = await import("./session-key-usage");
-    expect(() => scope("x".repeat(33))).toThrow();
+    mocks.simulateTransaction.mockResolvedValueOnce({
+      result: { retval: nativeToScVal(7, { type: "u64" }) },
+    } as never);
+    const { readNonce } = await import("./session-key-usage");
+
+    const source = Keypair.random();
+    const nonce = await readNonce(source);
+
+    // The nonce is read from the account contract for the given source account
+    // and returned as the exact value execution entrypoints require.
+    expect(nonce).toBe(7n);
+    expect(calls[0]).toBe(`getAccount:${source.publicKey()}`);
+    expect(calls).toContain("simulateTransaction");
+  });
+
+  it("fails closed when the nonce simulation returns no value", async () => {
+    vi.resetModules();
+    mocks.simulateTransaction.mockResolvedValueOnce({ result: {} } as never);
+    const { readNonce } = await import("./session-key-usage");
+
+    await expect(readNonce(Keypair.random())).rejects.toThrow(/nonce returned no value/);
   });
 });

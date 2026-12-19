@@ -754,6 +754,35 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_documented_behavior() {
+        // Documented behavior (#1303): a batcher that is never initialized has
+        // no upgrade path — `upgrade` returns `NotInitialized` — while batching
+        // itself never required an admin and still works.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        // Uninitialized: upgrade fails closed with NotInitialized.
+        let wasm_hash = BytesN::from_array(&env, &[0u8; 32]);
+        let upgrade = client.try_upgrade(&wasm_hash);
+        assert_eq!(upgrade, Err(Ok(MuxBatcherError::NotInitialized)));
+
+        // Uninitialized: batching still works without an admin.
+        let caller = Address::generate(&env);
+        let ops = make_nop_ops(&env, 1);
+        assert!(client.try_execute_batch(&caller, &ops).is_ok());
+
+        // initialize() records the admin and succeeds once.
+        let admin = Address::generate(&env);
+        assert!(client.try_initialize(&admin).is_ok());
+        assert_eq!(
+            client.try_initialize(&admin),
+            Err(Ok(MuxBatcherError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
     fn test_empty_batch_rejected() {
         let env = Env::default();
         env.mock_all_auths();
@@ -2158,5 +2187,66 @@ mod tests {
             kind: BatchOperationKind::Invoke,
         });
         assert!(client.try_execute_batch(&caller, &ops).is_ok());
+    }
+
+    #[test]
+    fn test_simulate_batch_documented_behavior() {
+        // Issue #1305: hold simulate_batch to its documented contract.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        let caller = Address::generate(&env);
+        // A real registered target: if simulate_batch invoked it, the target's
+        // own event would show up in env.events().all().
+        let target_id = env.register_contract(None, DummyTarget);
+        let mut ops: Vec<Operation> = Vec::new(&env);
+        for _ in 0..3 {
+            ops.push_back(Operation {
+                target: target_id.clone(),
+                fn_name: symbol_short!("noop"),
+                args: Vec::new(&env),
+                require_success: true,
+                kind: BatchOperationKind::Invoke,
+            });
+        }
+
+        let result = client.simulate_batch(&caller, &ops);
+
+        // Conservative counts: every operation assumed to succeed.
+        assert_eq!(result.success_count, 3);
+        assert_eq!(result.failure_count, 0);
+        assert_eq!(result.errors.len(), 0);
+
+        // Exactly one event, the sim_done marker, carrying the op count.
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        assert_eq!(topic_action(&env, &events, 0), symbol_short!("sim_done"));
+        let (_, _, data) = events.get(0).unwrap();
+        let (event_caller, event_count) =
+            <(Address, u32)>::from_val(&env, &data);
+        assert_eq!(event_caller, caller);
+        assert_eq!(event_count, 3);
+
+        // No storage writes: instance storage stays empty.
+        env.as_contract(&contract_id, || {
+            assert!(!env.storage().instance().has(&DataKey::Executing));
+            assert!(!env.storage().instance().has(&DataKey::Admin));
+            assert!(!env.storage().instance().has(&DataKey::Meta));
+        });
+
+        // Invalid input: empty batch.
+        let empty: Vec<Operation> = Vec::new(&env);
+        let err = client.try_simulate_batch(&caller, &empty).unwrap_err().unwrap();
+        assert_eq!(err, MuxBatcherError::EmptyBatch);
+
+        // Invalid input: oversized batch.
+        let too_many = make_nop_ops(&env, MAX_BATCH_SIZE + 1);
+        let err = client
+            .try_simulate_batch(&caller, &too_many)
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, MuxBatcherError::BatchTooLarge);
     }
 }

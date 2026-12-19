@@ -502,6 +502,101 @@ mod tests {
         );
     }
 
+    /// Holds `upgrade` to its documented behavior: admin only, fails closed with
+    /// `NotInitialized` before `initialize`, and extends instance TTL on success.
+    #[test]
+    fn test_upgrade_documented_behavior() {
+        use soroban_sdk::testutils::{storage::Instance as _, Ledger as _};
+
+        // Failure path named in the comment: initialize was never called.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+        assert_eq!(
+            client.try_upgrade(&fake_hash),
+            Err(Ok(MuxDelegationError::NotInitialized))
+        );
+
+        // Success path: admin-only upgrade extends instance TTL (T-21).
+
+    // ── link_contract_id ──────────────────────────────────────────────────────
+
+    #[test]
+    fn test_link_contract_id_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        let wasm_bytes: [u8; 40] = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // \0asm + version
+            0x00, 0x1e, 0x11, // custom section
+            b'c', b'o', b'n', b't', b'r', b'a', b'c', b't', b'e', b'n', b'v', b'm', b'e', b't', b'a',
+            b'v', b'0', // "contractenvmetav0"
+            0, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 0,
+        ];
+        let wasm_hash = env
+            .deployer()
+            .upload_contract_wasm(soroban_sdk::Bytes::from_slice(&env, &wasm_bytes));
+
+        client.upgrade(&wasm_hash);
+        assert_eq!(
+            env.as_contract(&contract_id, || env.storage().instance().get_ttl()),
+            TTL_EXTEND_TO
+        );
+
+        let linked = Address::generate(&env);
+
+        // No stored authorizer: initialize() was never called, yet the inline
+        // admin.require_auth() check is satisfied and the link succeeds.
+        assert!(client.try_link_contract_id(&admin, &linked).is_ok());
+        assert_eq!(client.get_contract_id(), Some(linked.clone()));
+
+        // The chosen authorizer is not stored and gains no privileges.
+        env.as_contract(&contract_id, || {
+            assert!(!env.storage().instance().has(&DataKey::Admin));
+        });
+
+        // Emits dlg_link on success.
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        assert_eq!(topic_action(&env, &events, 0), symbol_short!("dlg_link"));
+
+        // Write-once: a repeat call returns ContractIdAlreadySet and does not
+        // overwrite the stored address.
+        let other = Address::generate(&env);
+        assert_eq!(
+            client.try_link_contract_id(&admin, &other),
+            Err(Ok(MuxDelegationError::ContractIdAlreadySet))
+        );
+        assert_eq!(client.get_contract_id(), Some(linked));
+    }
+
+    #[test]
+    fn test_link_contract_id_requires_admin_auth() {
+        let env = Env::default(); // no mock_all_auths
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let linked = Address::generate(&env);
+
+        let result = client.try_link_contract_id(&admin, &linked);
+        assert!(
+            result.is_err(),
+            "link_contract_id must reject when admin auth is absent"
+        );
+        assert_eq!(client.get_contract_id(), None);
+    }
+
     // ── grant_delegate ────────────────────────────────────────────────────────
 
     #[test]
@@ -850,6 +945,33 @@ mod tests {
     }
 
     #[test]
+    fn test_is_delegate_documented_behavior() {
+        // Doc: "Return whether permission is in the grant for (owner, delegate).
+        // Read-only; no events emitted, no auth required."
+        // No mock_all_auths: any auth requirement would panic.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Negative/failure path (no grant): returns false.
+        assert!(!client.is_delegate(&owner, &delegate, &sym(&env, "transfer")));
+
+        env.as_contract(&contract_id, || {
+            env.storage().persistent().set(
+                &DataKey::DelegatePerms(owner.clone(), delegate.clone()),
+                &perms(&env, &["transfer"]),
+            );
+        });
+
+        assert!(client.is_delegate(&owner, &delegate, &sym(&env, "transfer")));
+        assert!(!client.is_delegate(&owner, &delegate, &sym(&env, "burn")));
+        // Read-only: no events emitted.
+        assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
     fn test_check_delegate_ok_when_granted() {
         let env = Env::default();
         env.mock_all_auths();
@@ -916,6 +1038,30 @@ mod tests {
     }
 
     // ── get_delegates ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_check_delegate_documented_behavior() {
+        // Doc: "Read-only auth check: Ok(()) if permission is granted to delegate by owner;
+        // Err(NotADelegate) otherwise."
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Failure path named by comment: Err(NotADelegate) otherwise.
+        assert_eq!(
+            client.try_check_delegate(&owner, &delegate, &sym(&env, "transfer")),
+            Err(Ok(MuxDelegationError::NotADelegate))
+        );
+
+        client.grant_delegate(&owner, &delegate, &perms(&env, &["transfer"]));
+        assert_eq!(
+            client.try_check_delegate(&owner, &delegate, &sym(&env, "transfer")),
+            Ok(Ok(()))
+        );
+    }
 
     #[test]
     fn test_get_delegates_returns_all_delegates() {
