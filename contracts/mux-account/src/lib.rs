@@ -1605,6 +1605,30 @@ mod tests {
     }
 
     #[test]
+    fn test_debit_spend_checks_and_debits_against_limit() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+
+        // A spend within the limit is accepted and debited from the counter.
+        client.debit_spend(&asset, &400_i128);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 400_i128);
+
+        // A second spend that still fits is debited cumulatively.
+        client.debit_spend(&asset, &600_i128);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 1000_i128);
+
+        // A spend that would exceed the configured limit is rejected and
+        // leaves the recorded spend untouched.
+        assert_eq!(
+            client.try_debit_spend(&asset, &1_i128),
+            Err(Ok(MuxAccountError::SpendLimitExceeded))
+        );
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 1000_i128);
+    }
+
+    #[test]
     fn test_spend_limit_invalid_amount() {
         let (env, client, owner, _cid) = setup();
         let guardians: Vec<Address> = Vec::new(&env);
