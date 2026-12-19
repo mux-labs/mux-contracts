@@ -653,6 +653,29 @@ mod tests {
     // ── revoke_delegate ───────────────────────────────────────────────────────
 
     #[test]
+    fn test_revoke_delegate_matches_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Failure path named in docs: no grant exists for the pair.
+        assert_eq!(
+            client.try_revoke_delegate(&owner, &delegate),
+            Err(Ok(MuxDelegationError::NotADelegate))
+        );
+
+        // Success: revokes permissions and emits dlg_rev.
+        client.grant_delegate(&owner, &delegate, &perms(&env, &["transfer"]));
+        assert!(client.try_revoke_delegate(&owner, &delegate).is_ok());
+        let events = env.events().all();
+        assert_eq!(events.len(), 2); // dlg_grant + dlg_rev
+        assert_eq!(topic_action(&env, &events, 1), symbol_short!("dlg_rev"));
+    }
+
+    #[test]
     fn test_revoke_delegate_emits_dlg_rev_event() {
         let env = Env::default();
         env.mock_all_auths();
