@@ -4,6 +4,7 @@
 
 ### Added
 
+- **mux-permissions**: Focused test pinning `check_permission_strict` documented behavior (`Ok(())` on held permission, `Unauthorized` otherwise, no state mutation or events).
 - **mux-permissions**: Focused `initialize` test pinning documented behavior (admin persisted, admin-gated calls work, re-init rejected).
 - **bindings**: Focused `getOwner` test pinning simulation-only reads (no fee, no signing, throwaway source) and loud failure on empty/malformed owner values.
 - **mux-registry**: `TooManyContracts` error and 128-contract cap enforced in `register()`.
@@ -12,6 +13,7 @@
 - **mux-registry**: Audit events tagged `mux_reg` (`init`, `reg`, `regmeta`).
 - **mux-registry**: Rust tests for non-admin rejection, 128-cap, `check_version` no-mutation, and `register_with_metadata`.
 - **mux-registry**: Rust test pinning `upgrade` behavior: admin auth, instance TTL extension, no audit event, and `NotInitialized` when uninitialized.
+- **mux-registry**: Focused test pinning `require_admin` documented behavior (`NotInitialized` when uninitialized, `Unauthorized` when the stored admin has not authorized, stored admin returned otherwise).
 - **mux-recovery**: New contract with timelocked recovery lifecycle, guardian management, and quorum threshold.
 - **mux-recovery**: Rust tests for `cancel_recovery`, guardian add/remove, and `set_quorum_threshold` rejection above guardian count.
 - **mux-batcher**: Admin-configurable `FEE_PER_OP` via `set_fee_per_op(fee: u32)` and public `fee_per_op()` query.
@@ -19,9 +21,11 @@
 - **mux-batcher**: Rust tests for default fee fallback, admin update, and non-admin rejection.
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **mux-batcher**: Focused test pinning `set_registry_metadata` documented behavior (`NotInitialized`, single write, `MetadataAlreadySet`).
+- **mux-policy**: Focused `require_admin` test asserting `NotInitialized` when no admin is stored and rejection when the stored admin has not authorized the call.
+- **mux-account**: Focused `execute` test asserting checks-effects-interactions ordering (up-front spend check with no storage write, target invoked before the debit is persisted, debit written after the call returns).
+- **mux-delegation**: Focused `link_contract_id` tests pinning write-once self-registration, inline `admin.require_auth()` independent of `DataKey::Admin`, no stored authorizer, and `ContractIdAlreadySet` on repeat.
 - **mux-batcher**: Focused test pinning `initialize` documented behavior (`upgrade` returns `NotInitialized` when uninitialized, batching works without an admin).
 - **mux-spending-policy**: Focused `get_policy` test pinning documented behavior (returns the spend limit for an account/asset pair, `PolicyNotFound` for other pairs).
-- **mux-account**: Focused `execute` test asserting checks-effects-interactions ordering (up-front spend check with no storage write, target invoked before the debit is persisted, debit written after the call returns).
 - **mux-permissions**: Focused `propose_admin` test pinning admin-only auth and pending-list addition.
 - **mux-permissions**: Focused test pinning `set_metadata` documented behavior (admin-only, overwrite, `meta_set` event).
 - **mux-permissions**: Focused `get_pending_admins` test asserting it returns all pending admin candidates (empty when none, all proposed candidates otherwise).

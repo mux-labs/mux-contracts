@@ -521,6 +521,45 @@ mod tests {
         assert!(unauthorized_env.events().all().is_empty());
     }
 
+    /// `require_admin` reads the stored admin and calls `require_auth()` on it:
+    /// it reverts with `NotInitialized` when no admin is stored and with
+    /// `Unauthorized` when the stored admin has not authorized the call.
+    #[test]
+    fn test_require_admin_documented_behavior() {
+        // No admin stored: fails closed with NotInitialized.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxRegistry);
+        assert_eq!(
+            env.as_contract(&contract_id, || MuxRegistry::require_admin(&env)),
+            Err(RegistryError::NotInitialized)
+        );
+
+        // Admin stored but not authorized: require_auth() rejects the call.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxRegistry);
+        let admin = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Admin, &admin);
+        });
+        assert!(env
+            .as_contract(&contract_id, || MuxRegistry::require_admin(&env))
+            .is_err());
+
+        // Admin stored and authorized: returns the stored admin.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxRegistry);
+        let admin = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Admin, &admin);
+        });
+        assert_eq!(
+            env.as_contract(&contract_id, || MuxRegistry::require_admin(&env)),
+            Ok(admin.clone())
+        );
+        assert_eq!(env.auths().last().unwrap().0, admin);
+    }
+
     /// Upgrade requires admin authorization, extends instance TTL, and emits
     /// no event of its own.
     #[test]
