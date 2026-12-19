@@ -483,6 +483,37 @@ mod tests {
     // ── grant_delegate ────────────────────────────────────────────────────────
 
     #[test]
+    fn test_grant_delegate_matches_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxDelegation);
+        let client = MuxDelegationClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let delegate = Address::generate(&env);
+
+        // Failure path named in docs: empty permissions are rejected.
+        let empty: Vec<Symbol> = Vec::new(&env);
+        assert_eq!(
+            client.try_grant_delegate(&owner, &delegate, &empty),
+            Err(Ok(MuxDelegationError::EmptyPermissions))
+        );
+
+        // Success: grants permissions and emits dlg_grant.
+        let p1 = perms(&env, &["transfer"]);
+        assert!(client.try_grant_delegate(&owner, &delegate, &p1).is_ok());
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        assert_eq!(topic_action(&env, &events, 0), symbol_short!("dlg_grant"));
+
+        // Replaces any prior grant for the (owner, delegate) pair (no append).
+        let p2 = perms(&env, &["approve"]);
+        client.grant_delegate(&owner, &delegate, &p2);
+        let got = client.get_delegate_permissions(&owner, &delegate);
+        assert_eq!(got, p2);
+        assert!(!got.contains(&sym(&env, "transfer")));
+    }
+
+    #[test]
     fn test_grant_delegate_emits_dlg_grant_event() {
         let env = Env::default();
         env.mock_all_auths();
