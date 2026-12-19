@@ -737,6 +737,23 @@ mod tests {
     }
 
     #[test]
+    fn test_estimate_fees_documented_behavior() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        // Documented behavior: fee in stroops for a batch of the given size.
+        let op_count: u32 = 3;
+        let fee = client.estimate_fees(&op_count);
+        assert_eq!(fee, op_count * FEE_PER_OP);
+
+        // Documented behavior: Err(BatchTooLarge) when op_count exceeds max_batch_size.
+        let too_large = client.try_estimate_fees(&(MAX_BATCH_SIZE + 1));
+        assert_eq!(too_large, Err(Ok(MuxBatcherError::BatchTooLarge)));
+    }
+
+    #[test]
     fn test_empty_batch_rejected() {
         let env = Env::default();
         env.mock_all_auths();
@@ -1533,6 +1550,49 @@ mod tests {
     }
 
     #[test]
+    fn test_set_registry_metadata_documented_behavior() {
+        // Focused contract test for the documented behavior of
+        // set_registry_metadata: NotInitialized before initialize, a single
+        // successful write, and MetadataAlreadySet on any later call.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+
+        let description = String::from_str(&env, "Multi-operation batching contract");
+        let author = String::from_str(&env, "mux-labs");
+
+        // Documented failure path: NotInitialized before initialize.
+        assert_eq!(
+            client.try_set_registry_metadata(&description, &author),
+            Err(Ok(MuxBatcherError::NotInitialized))
+        );
+
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        // First call records the metadata.
+        assert!(client
+            .try_set_registry_metadata(&description, &author)
+            .is_ok());
+        let meta = client.get_registry_metadata().unwrap();
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+
+        // Documented failure path: MetadataAlreadySet on a second call, and the
+        // stored metadata is left untouched.
+        let other_description = String::from_str(&env, "spoofed description");
+        let other_author = String::from_str(&env, "attacker");
+        assert_eq!(
+            client.try_set_registry_metadata(&other_description, &other_author),
+            Err(Ok(MuxBatcherError::MetadataAlreadySet))
+        );
+        let meta = client.get_registry_metadata().unwrap();
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+    }
+
+    #[test]
     fn test_get_registry_metadata_before_set_returns_none() {
         let env = Env::default();
         let contract_id = env.register_contract(None, MuxBatcher);
@@ -1967,6 +2027,51 @@ mod tests {
         let result = client.try_simulate_batch(&caller, &ops);
         assert!(result.is_err());
         assert_eq!(env.events().all().len(), 0);
+    }
+
+    #[test]
+    fn test_upgrade_documented_behavior() {
+        // Issue #1260: upgrade() is admin-only, requires initialize() first
+        // (NotInitialized otherwise), and extends the instance storage TTL.
+        use soroban_sdk::testutils::Ledger;
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxBatcher);
+        let client = MuxBatcherClient::new(&env, &contract_id);
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+
+        // 1. Requires initialize() first.
+        let result = client.try_upgrade(&fake_hash);
+        assert_eq!(result, Err(Ok(MuxBatcherError::NotInitialized)));
+
+        // 2. Admin-only: an initialized batcher rejects upgrade without auth.
+        client.initialize(&Address::generate(&env));
+        let env_no_auth = Env::default();
+        let contract_no_auth = env_no_auth.register_contract(None, MuxBatcher);
+        let client_no_auth = MuxBatcherClient::new(&env_no_auth, &contract_no_auth);
+        let admin = Address::generate(&env_no_auth);
+        env_no_auth.as_contract(&contract_no_auth, || {
+            env_no_auth
+                .storage()
+                .instance()
+                .set(&DataKey::Admin, &admin);
+        });
+        let no_auth_hash = soroban_sdk::BytesN::from_array(&env_no_auth, &[0u8; 32]);
+        assert!(
+            client_no_auth.try_upgrade(&no_auth_hash).is_err(),
+            "upgrade must reject when admin auth is absent"
+        );
+
+        // 3. Extends the instance storage TTL.
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        client.upgrade(&fake_hash);
+        let ttl_after = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+        assert!(ttl_after >= TTL_THRESHOLD);
     }
 
     #[test]
