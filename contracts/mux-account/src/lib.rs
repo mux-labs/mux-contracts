@@ -1544,6 +1544,78 @@ mod tests {
         assert_eq!(recorded.spent, 50_i128);
     }
 
+    /// Test-only target that records, at the moment it is invoked, whether the
+    /// outer `execute()` has already written the spend debit to storage. It
+    /// returns `true` when the debit is NOT yet persisted (i.e. the effect is
+    /// written only after the interaction returns) and `false` if the debit was
+    /// already written before the target was invoked.
+    #[contract]
+    struct DebitProbeTarget;
+
+    #[contractimpl]
+    impl DebitProbeTarget {
+        pub fn probe(env: Env, mux_account: Address, asset: Address) -> bool {
+            let spent: i128 = env.as_contract(&mux_account, || {
+                env.storage()
+                    .instance()
+                    .get::<DataKey, SpendLimit>(&DataKey::SpendLimit(asset))
+                    .map(|l| l.spent)
+                    .unwrap_or(0)
+            });
+            spent == 0
+        }
+    }
+
+    #[test]
+    fn test_execute_checks_effects_interactions_ordering() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &100_u32);
+
+        // Check: the spend limit is validated up front without writing storage.
+        // A rejected spend must leave the recorded `spent` untouched.
+        let target = env.register_contract(None, ExecuteTarget);
+        let args = Vec::new(&env);
+        assert!(matches!(
+            client.try_execute(
+                &target,
+                &symbol_short!("ping"),
+                &args,
+                &asset,
+                &500_i128,
+                &0_u64,
+            ),
+            Err(Ok(MuxAccountError::SpendLimitExceeded))
+        ));
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 0_i128);
+
+        // Interaction: the target is invoked while the reentrancy guard is held
+        // and before the debit is written. The probe observes `spent == 0`
+        // during the invocation, proving the effect is deferred.
+        let probe = env.register_contract(None, DebitProbeTarget);
+        let probe_args: Vec<Val> = soroban_sdk::vec![
+            &env,
+            cid.clone().into_val(&env),
+            asset.clone().into_val(&env)
+        ];
+        let value = client.execute(
+            &probe,
+            &symbol_short!("probe"),
+            &probe_args,
+            &asset,
+            &40_i128,
+            &0_u64,
+        );
+        assert!(
+            bool::from_val(&env, &value),
+            "the debit must be written only after the target invocation returns"
+        );
+
+        // Effect: the debit is persisted once the invocation has returned.
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 40_i128);
+    }
+
     #[test]
     fn test_execute_spend_limit_rejection_does_not_lock_out_future_calls() {
         // A contract-level Err return does not auto-rollback storage on
