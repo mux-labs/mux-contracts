@@ -489,6 +489,98 @@ mod tests {
         assert_eq!(env.events().all().len(), 0);
     }
 
+    // ── #1264: set_daily_limit documented behavior ──────────────────────────
+
+    #[test]
+    fn test_set_daily_limit_documented_behavior() {
+        let (env, client, _admin) = setup();
+        let wallet = Address::generate(&env);
+        let registry = Address::generate(&env);
+
+        // day_ledgers + optional registry_id are persisted, and the window is
+        // anchored at the current ledger sequence.
+        env.ledger().set_sequence_number(100);
+        client.set_daily_limit(&wallet, &1000_i128, &50_u32, &Some(registry.clone()));
+
+        let record = client.get_daily_limit(&wallet);
+        assert_eq!(record.limit, 1000);
+        assert_eq!(record.spent, 0);
+        assert_eq!(record.day_ledgers, 50);
+        assert_eq!(record.reset_ledger, 150);
+        assert_eq!(record.registry_id, Some(registry));
+
+        // `lmt_set` is emitted with (wallet, limit, day_ledgers).
+        let events = env.events().all();
+        let last = events.len() - 1;
+        assert_eq!(topic_action(&env, &events, last), symbol_short!("lmt_set"));
+        let (_, _, data) = events.get(last).unwrap();
+        let (ev_wallet, ev_limit, ev_day_ledgers) =
+            <(Address, i128, u32)>::from_val(&env, &data);
+        assert_eq!(ev_wallet, wallet);
+        assert_eq!(ev_limit, 1000);
+        assert_eq!(ev_day_ledgers, 50);
+    }
+
+    // ── #1265: reset_daily_counter documented behavior ──────────────────────
+
+    #[test]
+    fn test_reset_daily_counter_documented_behavior() {
+        let (env, client, admin) = setup();
+        let wallet = Address::generate(&env);
+
+        env.ledger().set_sequence_number(100);
+        client.set_daily_limit(&wallet, &1000_i128, &50_u32, &None);
+        client.record_spend(&wallet, &400_i128);
+        assert_eq!(client.get_daily_limit(&wallet).spent, 400);
+
+        // Admin-only: the stored admin must authorize the reset.
+        env.ledger().set_sequence_number(120);
+        client.reset_daily_counter(&wallet);
+        assert_eq!(env.auths().last().unwrap().0, admin);
+
+        // `spent` is cleared and a fresh window starts from the current ledger.
+        let record = client.get_daily_limit(&wallet);
+        assert_eq!(record.spent, 0);
+        assert_eq!(record.reset_ledger, 170);
+        assert_eq!(record.day_ledgers, 50);
+        assert_eq!(record.limit, 1000);
+    }
+
+    #[test]
+    fn test_reset_daily_counter_limit_not_found() {
+        let (env, client, _admin) = setup();
+        let wallet = Address::generate(&env);
+        assert_eq!(
+            client.try_reset_daily_counter(&wallet),
+            Err(Ok(MuxPolicyError::LimitNotFound))
+        );
+    }
+
+    #[test]
+    fn test_set_daily_limit_too_many_wallets() {
+        let (env, client, _admin) = setup();
+        // Fill the WalletNames vec to MAX_WALLETS directly so the test stays
+        // fast; the guard is what is under test, not the fill path.
+        let mut names: soroban_sdk::Vec<Address> = soroban_sdk::Vec::new(&env);
+        for _ in 0..MAX_WALLETS {
+            names.push_back(Address::generate(&env));
+        }
+        env.as_contract(&client.address, || {
+            env.storage().instance().set(&DataKey::WalletNames, &names);
+        });
+
+        let wallet = Address::generate(&env);
+        assert_eq!(
+            client.try_set_daily_limit(&wallet, &1000_i128, &17280_u32, &None),
+            Err(Ok(MuxPolicyError::TooManyWallets))
+        );
+        // The rejected call must not have written a limit record.
+        assert_eq!(
+            client.try_get_daily_limit(&wallet),
+            Err(Ok(MuxPolicyError::LimitNotFound))
+        );
+    }
+
     #[test]
     fn test_set_daily_limit() {
         let (env, client, _) = setup();

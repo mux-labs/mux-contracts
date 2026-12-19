@@ -30,6 +30,9 @@
 - **mux-wallet-registry**: Rust tests pinning `get_metadata` behavior (metadata returned for `register_wallet_with_metadata`, `WalletNotFound` for `register_wallet`-only and unregistered names).
 - **mux-wallet-registry**: Rust tests pinning `list_wallets` behavior (empty `Vec` when uninitialised or when no wallets are registered, no authorisation required).
 - **mux-spending-policy**: Rust test pinning `initialize` behavior (stores the admin address that may manage policies).
+- **mux-account-factory**: Rust test covering `initialize` (records admin, optional for deploys, `AlreadyInitialized` on second call).
+- **mux-policy**: Rust tests pinning `set_daily_limit` documented behavior (`day_ledgers`, optional `registry_id`, `lmt_set` event, `TooManyWallets` cap).
+- **mux-policy**: Rust tests pinning `reset_daily_counter` documented behavior (admin-only, clears `spent`, fresh window, `LimitNotFound`).
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
