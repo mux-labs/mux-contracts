@@ -1064,6 +1064,7 @@ impl MuxAccount {
 
 #[cfg(test)]
 mod tests {
+    // placeholder-anchor
     use super::*;
     use soroban_sdk::{
         symbol_short,
@@ -1722,6 +1723,30 @@ mod tests {
     }
 
     #[test]
+    fn test_debit_spend_checks_and_debits_against_limit() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+
+        // A spend within the limit is accepted and debited from the counter.
+        client.debit_spend(&asset, &400_i128);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 400_i128);
+
+        // A second spend that still fits is debited cumulatively.
+        client.debit_spend(&asset, &600_i128);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 1000_i128);
+
+        // A spend that would exceed the configured limit is rejected and
+        // leaves the recorded spend untouched.
+        assert_eq!(
+            client.try_debit_spend(&asset, &1_i128),
+            Err(Ok(MuxAccountError::SpendLimitExceeded))
+        );
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 1000_i128);
+    }
+
+    #[test]
     fn test_spend_limit_invalid_amount() {
         let (env, client, owner, _cid) = setup();
         let guardians: Vec<Address> = Vec::new(&env);
@@ -1730,6 +1755,51 @@ mod tests {
         let asset = Address::generate(&env);
         let result = client.try_set_spend_limit(&asset, &0_i128, &100_u32);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_set_spend_limit_records_per_asset_limit() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+
+        let asset = Address::generate(&env);
+        let other = Address::generate(&env);
+        let start = env.ledger().sequence();
+
+        client.set_spend_limit(&asset, &1000_i128, &100_u32);
+
+        let limit = recorded_limit(&env, &cid, &asset);
+        assert_eq!(limit.asset, asset);
+        assert_eq!(limit.amount, 1000_i128);
+        assert_eq!(limit.period_ledgers, 100_u32);
+        assert_eq!(limit.spent, 0_i128);
+        assert_eq!(limit.reset_ledger, start + 100);
+
+        // Limits are per-asset: another asset is unaffected.
+        assert!(env.as_contract(&cid, || {
+            env.storage()
+                .instance()
+                .get::<_, SpendLimit>(&DataKey::SpendLimit(other))
+                .is_none()
+        }));
+    }
+
+    #[test]
+    fn test_set_spend_limit_rejects_zero_period() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+
+        let asset = Address::generate(&env);
+        assert_eq!(
+            client.try_set_spend_limit(&asset, &1000_i128, &0_u32),
+            Err(Ok(MuxAccountError::InvalidPeriod))
+        );
+        assert!(env.as_contract(&cid, || {
+            env.storage()
+                .instance()
+                .get::<_, SpendLimit>(&DataKey::SpendLimit(asset))
+                .is_none()
+        }));
     }
 
     #[test]

@@ -693,6 +693,18 @@ mod tests {
         soroban_sdk::Symbol::from_val(env, &topics.get(1).unwrap())
     }
 
+    #[test]
+    fn test_set_admin_threshold_requires_admin_auth() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        // No auth mocked: set_admin_threshold must fail closed.
+        let res = client.try_set_admin_threshold(&2);
+        assert!(res.is_err());
+    }
+
     fn setup() -> (Env, MuxPermissionsClient<'static>, Address) {
         let env = Env::default();
         env.mock_all_auths();
@@ -735,6 +747,20 @@ mod tests {
         assert_eq!(topic_action(&env, &events, 1), symbol_short!("role_crt"));
         assert_eq!(topic_action(&env, &events, 2), symbol_short!("role_grt"));
         assert_eq!(topic_action(&env, &events, 3), symbol_short!("role_rev"));
+    }
+
+    #[test]
+    fn test_get_admin_threshold_defaults_to_one() {
+        let (_env, client, _admin) = setup();
+        // Never explicitly set: documented default is 1.
+        assert_eq!(client.get_admin_threshold(), 1);
+    }
+
+    #[test]
+    fn test_get_admin_threshold_returns_current_value() {
+        let (_env, client, _admin) = setup();
+        client.set_admin_threshold(&3);
+        assert_eq!(client.get_admin_threshold(), 3);
     }
 
     #[test]
@@ -1323,6 +1349,31 @@ mod integration_tests {
         })
     }
 
+    /// `stored_admin` must read the admin directly from instance storage,
+    /// bypassing the public API (there is no `get_admin` entrypoint).
+    #[test]
+    fn test_stored_admin_reads_instance_storage_directly() {
+        let (env, client, admin, contract_id) = setup_integration();
+
+        // The helper reads the admin seeded by `initialize` straight from
+        // instance storage, without going through any client entrypoint.
+        assert_eq!(stored_admin(&env, &contract_id), admin);
+
+        // Writing the admin key directly in instance storage is observed by
+        // the helper, proving it bypasses the public API.
+        let replacement = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .instance()
+                .set(&DataKey::Admin, &replacement);
+        });
+        assert_eq!(stored_admin(&env, &contract_id), replacement);
+
+        // The public API still reflects the directly-written admin.
+        client.set_admin_threshold(&1_u32);
+        assert_eq!(stored_admin(&env, &contract_id), replacement);
+    }
+
     /// Verify that a role granted on one instance is not visible on another
     /// (contracts are isolated — no global state bleed-through).
     #[test]
@@ -1517,5 +1568,30 @@ mod integration_tests {
 
         // Read-only: no events on either path.
         assert_eq!(env.events().all().len(), events_before);
+    }
+
+    #[test]
+    fn test_has_permission_emits_perm_ok_on_grant_only() {
+        let (env, client, _admin) = setup();
+        let user = Address::generate(&env);
+        let role = symbol_short!("editor");
+        let perm = symbol_short!("write");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+
+        // Denial: returns false and emits no event.
+        let events_before = env.events().all().len();
+        assert!(!client.has_permission(&user, &symbol_short!("delete")));
+        assert_eq!(env.events().all().len(), events_before);
+
+        // Grant: returns true and emits exactly one `perm_ok` event.
+        let events_before = env.events().all().len();
+        assert!(client.has_permission(&user, &perm));
+        let events = env.events().all();
+        assert_eq!(events.len(), events_before + 1);
+        let last = events.last().unwrap();
+        assert_eq!(last.1.first().unwrap(), &symbol_short!("perm_ok").into());
     }
 }
