@@ -1064,6 +1064,7 @@ impl MuxAccount {
 
 #[cfg(test)]
 mod tests {
+    // placeholder-anchor
     use super::*;
     use soroban_sdk::{
         symbol_short,

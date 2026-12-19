@@ -419,6 +419,52 @@ mod tests {
         assert_eq!(client.get_wallet(&name), wallet);
     }
 
+    // ── list_wallets ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_list_wallets_uninitialized_returns_empty() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+
+        // No auth mocked: list_wallets must not require authorisation.
+        assert_eq!(client.list_wallets(), Vec::new(&env));
+    }
+
+    #[test]
+    fn test_list_wallets_no_wallets_registered_returns_empty() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&owner);
+
+        assert_eq!(client.list_wallets(), Vec::new(&env));
+    }
+
+    #[test]
+    fn test_get_wallet_returns_registered_address() {
+        let (env, client, _owner) = setup();
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        client.register_wallet(&name, &wallet);
+
+        assert_eq!(client.get_wallet(&name), wallet);
+    }
+
+    #[test]
+    fn test_get_wallet_unknown_name_returns_wallet_not_found() {
+        let (_env, client, _owner) = setup();
+        let name = symbol_short!("ghost");
+
+        assert_eq!(
+            client.try_get_wallet(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
+    }
+
     #[test]
     fn test_upgrade_before_initialize_returns_not_initialized() {
         let env = Env::default();
@@ -431,6 +477,24 @@ mod tests {
             client.try_upgrade(&fake_hash),
             Err(Ok(WalletRegistryError::NotInitialized))
         );
+    }
+
+    #[test]
+    fn test_require_owner_demands_stored_owner_auth() {
+        let (env, client, owner) = setup();
+        let result = env.as_contract(&client.address, || MuxWalletRegistry::require_owner(&env));
+        assert_eq!(result, Ok(()));
+        // The auth requested must be the stored owner's, not any other address.
+        assert_eq!(env.auths().last().unwrap().0, owner);
+    }
+
+    #[test]
+    fn test_require_owner_fails_closed_when_uninitialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let result = env.as_contract(&contract_id, || MuxWalletRegistry::require_owner(&env));
+        assert_eq!(result, Err(WalletRegistryError::NotInitialized));
     }
 
     #[test]
@@ -514,6 +578,33 @@ mod tests {
         assert_eq!(client.list_wallets().len(), 0);
     }
 
+    /// `initialize` must record the owner, require the owner's authorisation,
+    /// and reject a second call with `AlreadyInitialized`.
+    #[test]
+    fn test_initialize_records_owner_requires_auth_and_rejects_second_call() {
+        // Without the owner's authorisation the call must fail.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        assert!(client.try_initialize(&owner).is_err());
+
+        // With authorisation the owner is recorded.
+        env.mock_all_auths();
+        client.initialize(&owner);
+        assert_eq!(env.auths()[0].0, owner);
+        env.as_contract(&contract_id, || {
+            let stored: Address = env.storage().instance().get(&DataKey::Owner).unwrap();
+            assert_eq!(stored, owner);
+        });
+
+        // A second call fails with AlreadyInitialized.
+        assert_eq!(
+            client.try_initialize(&owner),
+            Err(Ok(WalletRegistryError::AlreadyInitialized))
+        );
+    }
+
     // ── Event: init ──────────────────────────────────────────────────────────
 
     #[test]
@@ -540,6 +631,52 @@ mod tests {
         let wallet = Address::generate(&env);
         client.register_wallet(&name, &wallet);
         assert_eq!(client.get_wallet(&name), wallet);
+    }
+
+    #[test]
+    fn test_register_wallet_requires_owner_authorization() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Owner, &owner);
+        });
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        assert!(
+            client.try_register_wallet(&name, &wallet).is_err(),
+            "register_wallet must reject when owner authorization is absent"
+        );
+    }
+
+    #[test]
+    fn test_register_wallet_overwrites_existing_name() {
+        let (env, client, _) = setup();
+        let name = symbol_short!("alice");
+        let wallet1 = Address::generate(&env);
+        let wallet2 = Address::generate(&env);
+        client.register_wallet(&name, &wallet1);
+        assert_eq!(client.get_wallet(&name), wallet1);
+
+        client.register_wallet(&name, &wallet2);
+        assert_eq!(client.get_wallet(&name), wallet2);
+    }
+
+    #[test]
+    fn test_register_wallet_uninitialized_returns_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let name = symbol_short!("alice");
+        let wallet = Address::generate(&env);
+
+        assert_eq!(
+            client.try_register_wallet(&name, &wallet),
+            Err(Ok(WalletRegistryError::NotInitialized))
+        );
     }
 
     // ── Event: wlt_reg ───────────────────────────────────────────────────────
@@ -584,6 +721,91 @@ mod tests {
 
     // ── register_wallet_with_metadata ────────────────────────────────────────
 
+    /// `register_wallet_with_metadata` must require the owner's authorisation,
+    /// overwrite an existing name and its metadata, emit `wlt_meta`, and return
+    /// the documented errors (`NotInitialized`, `TooManyWallets`).
+    #[test]
+    fn test_register_wallet_with_metadata_documented_behavior() {
+        // Owner-only auth: without the owner's authorisation the call fails.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&owner);
+        env.set_auths(&[]);
+        let name = symbol_short!("dave");
+        let wallet = Address::generate(&env);
+        let label = String::from_str(&env, "Dave");
+        let description = String::from_str(&env, "No auth");
+        assert!(
+            client
+                .try_register_wallet_with_metadata(&name, &wallet, &label, &description)
+                .is_err(),
+            "register_wallet_with_metadata must reject when owner auth is absent"
+        );
+
+        // NotInitialized when initialize was never called.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxWalletRegistry);
+        let client = MuxWalletRegistryClient::new(&env, &contract_id);
+        let name = symbol_short!("dave");
+        let wallet = Address::generate(&env);
+        let label = String::from_str(&env, "Dave");
+        let description = String::from_str(&env, "Uninitialised");
+        assert_eq!(
+            client.try_register_wallet_with_metadata(&name, &wallet, &label, &description),
+            Err(Ok(WalletRegistryError::NotInitialized))
+        );
+
+        // Overwrite of existing name/metadata and the wlt_meta event.
+        let (env, client, _) = setup();
+        let name = symbol_short!("dave");
+        let wallet1 = Address::generate(&env);
+        let wallet2 = Address::generate(&env);
+        let label1 = String::from_str(&env, "Dave One");
+        let desc1 = String::from_str(&env, "First");
+        let label2 = String::from_str(&env, "Dave Two");
+        let desc2 = String::from_str(&env, "Second");
+        client.register_wallet_with_metadata(&name, &wallet1, &label1, &desc1);
+        client.register_wallet_with_metadata(&name, &wallet2, &label2, &desc2);
+
+        assert_eq!(client.get_wallet(&name), wallet2);
+        let meta = client.get_metadata(&name);
+        assert_eq!(meta.label, label2);
+        assert_eq!(meta.description, desc2);
+        assert_eq!(client.list_wallets().len(), 1, "overwrite must not duplicate name");
+
+        let events = env.events().all();
+        // init + wlt_meta + wlt_meta
+        assert_eq!(events.len(), 3, "expected init + two wlt_meta events");
+        assert_eq!(topic_tag(&env, &events, 1), symbol_short!("mux_wreg"));
+        assert_eq!(topic_action(&env, &events, 1), symbol_short!("wlt_meta"));
+        let (_, _, data) = events.get(1).unwrap();
+        let (event_name, event_wallet): (soroban_sdk::Symbol, Address) =
+            FromVal::from_val(&env, &data);
+        assert_eq!(event_name, name);
+        assert_eq!(event_wallet, wallet1);
+        assert_eq!(topic_action(&env, &events, 2), symbol_short!("wlt_meta"));
+
+        // TooManyWallets once the cap is reached.
+        let (env, client, _) = setup();
+        let label = String::from_str(&env, "L");
+        let description = String::from_str(&env, "D");
+        for i in 0..MAX_WALLETS {
+            let n = Symbol::new(&env, &format!("w{}", i));
+            let w = Address::generate(&env);
+            client.register_wallet_with_metadata(&n, &w, &label, &description);
+        }
+        let extra = Symbol::new(&env, &format!("w{}", MAX_WALLETS));
+        let extra_wallet = Address::generate(&env);
+        assert_eq!(
+            client.try_register_wallet_with_metadata(&extra, &extra_wallet, &label, &description),
+            Err(Ok(WalletRegistryError::TooManyWallets))
+        );
+    }
+
     #[test]
     fn test_register_wallet_with_metadata() {
         let (env, client, _) = setup();
@@ -596,6 +818,44 @@ mod tests {
         let meta = client.get_metadata(&name);
         assert_eq!(meta.label, label);
         assert_eq!(meta.description, description);
+    }
+
+    #[test]
+    fn test_get_metadata_returns_metadata_for_registered_wallet() {
+        let (env, client, _) = setup();
+        let name = symbol_short!("erin");
+        let wallet = Address::generate(&env);
+        let label = String::from_str(&env, "Erin's Wallet");
+        let description = String::from_str(&env, "Savings wallet");
+        client.register_wallet_with_metadata(&name, &wallet, &label, &description);
+
+        let meta = client.get_metadata(&name);
+        assert_eq!(meta.label, label);
+        assert_eq!(meta.description, description);
+    }
+
+    #[test]
+    fn test_get_metadata_returns_wallet_not_found_for_wallet_without_metadata() {
+        let (env, client, _) = setup();
+        let name = symbol_short!("frank");
+        let wallet = Address::generate(&env);
+        client.register_wallet(&name, &wallet);
+
+        assert_eq!(
+            client.try_get_metadata(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
+    }
+
+    #[test]
+    fn test_get_metadata_returns_wallet_not_found_for_unregistered_name() {
+        let (_env, client, _) = setup();
+        let name = symbol_short!("ghost");
+
+        assert_eq!(
+            client.try_get_metadata(&name),
+            Err(Ok(WalletRegistryError::WalletNotFound))
+        );
     }
 
     // ── Event: wlt_meta ──────────────────────────────────────────────────────

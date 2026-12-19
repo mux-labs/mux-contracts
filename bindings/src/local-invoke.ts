@@ -186,7 +186,7 @@ function quoteBigIntegers(jsonText: string): string {
  * BigInt conversion preserves the full 64-bit range; Number() would silently
  * lose precision above 2^53.
  */
-function parseBigIntScVal(type: "i64" | "u64", value: unknown): xdr.ScVal {
+export function parseBigIntScVal(type: "i64" | "u64", value: unknown): xdr.ScVal {
   let parsed: bigint;
   try {
     parsed = BigInt(String(value));
