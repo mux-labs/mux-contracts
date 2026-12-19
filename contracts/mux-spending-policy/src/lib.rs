@@ -519,6 +519,86 @@ mod tests {
         assert_eq!(after.spent, before.spent);
     }
 
+    // ── Issue #1259 — set_policy documented behavior ──────────────────────────
+
+    /// `set_policy` is admin-only: a non-admin caller must be rejected with
+    /// `Unauthorized` and no policy may be written.
+    #[test]
+    fn test_set_policy_requires_admin_auth() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxSpendingPolicy);
+        let client = MuxSpendingPolicyClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        // Drop the blanket auth mock so the admin's require_auth is enforced.
+        env.set_auths(&[]);
+        let result = client.try_set_policy(&account, &asset, &1000, &17280);
+        assert_eq!(result, Err(Ok(SpendingPolicyError::Unauthorized)));
+        assert!(client.try_get_policy(&account, &asset).is_err());
+    }
+
+    /// The limit must be strictly positive: zero and negative limits are
+    /// rejected with `InvalidInput` and nothing is stored.
+    #[test]
+    fn test_set_policy_requires_positive_limit() {
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        let zero = client.try_set_policy(&account, &asset, &0, &17280);
+        assert_eq!(zero, Err(Ok(SpendingPolicyError::InvalidInput)));
+        let neg = client.try_set_policy(&account, &asset, &-1, &17280);
+        assert_eq!(neg, Err(Ok(SpendingPolicyError::InvalidInput)));
+        assert!(client.try_get_policy(&account, &asset).is_err());
+    }
+
+    /// A zero `period_ledgers` is rejected with `InvalidPeriod` (the failure
+    /// path named in the `set_policy` doc comment).
+    #[test]
+    fn test_set_policy_zero_period_rejected_with_invalid_period() {
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        let result = client.try_set_policy(&account, &asset, &1000, &0);
+        assert_eq!(result, Err(Ok(SpendingPolicyError::InvalidPeriod)));
+        assert!(client.try_get_policy(&account, &asset).is_err());
+    }
+
+    /// A new policy starts with `spent` 0 and a window ending at
+    /// `current ledger + period_ledgers`.
+    #[test]
+    fn test_set_policy_new_policy_starts_with_zero_spent_and_window() {
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+        env.ledger().with_mut(|li| li.sequence_number = 500);
+
+        client.set_policy(&account, &asset, &1000, &17280);
+        let policy = client.get_policy(&account, &asset);
+        assert_eq!(policy.spent, 0);
+        assert_eq!(policy.reset_ledger, 500 + 17280);
+        assert_eq!(policy.period_ledgers, 17280);
+    }
+
+    /// `set_policy` extends the instance storage TTL on every successful write.
+    #[test]
+    fn test_set_policy_extends_instance_ttl() {
+        use soroban_sdk::testutils::storage::Instance as _;
+
+        let (env, client, _) = setup();
+        let account = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        client.set_policy(&account, &asset, &1000, &17280);
+        let ttl = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+        assert!(ttl >= TTL_THRESHOLD);
+    }
+
     // ── get_policy ────────────────────────────────────────────────────────────
 
     #[test]
