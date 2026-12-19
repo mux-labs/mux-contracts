@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(join(directory, "session-key-usage.ts"), "utf8");
@@ -147,5 +147,63 @@ describe("session-key-usage executeSponsored", () => {
     await expect(
       executeSponsored(relayer, sessionKey, target, "pay", [], 3n)
     ).rejects.toThrow(/failed on-chain/);
+  });
+});
+
+describe("session-key-usage allowRelayer (#1345)", () => {
+  beforeEach(() => {
+    for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    calls.length = 0;
+    for (const mock of Object.values(mocks)) mock.mockClear();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    setValidEnv();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    vi.restoreAllMocks();
+  });
+
+  function invokedCall(): { method: string; args: unknown[] } {
+    const tx = mocks.simulateTransaction.mock.calls[0][0] as unknown as {
+      operations: Array<{ func: xdr.HostFunction }>;
+    };
+    const invoke = tx.operations[0].func.invokeContract();
+    return {
+      method: invoke.functionName().toString(),
+      args: invoke.args().map((arg) => scValToNative(arg)),
+    };
+  }
+
+  it("owner signs and pays a set_sponsor(relayer, true) call", async () => {
+    vi.resetModules();
+    const { allowRelayer } = await import("./session-key-usage");
+
+    const owner = Keypair.random();
+    const relayer = Address.fromString(Keypair.random().publicKey());
+
+    await allowRelayer(owner, relayer);
+
+    // The owner is the transaction source (only the owner may allowlist).
+    expect(calls[0]).toBe(`getAccount:${owner.publicKey()}`);
+    expect(calls).toContain("sendTransaction");
+    expect(invokedCall()).toEqual({
+      method: "set_sponsor",
+      args: [relayer.toString(), true],
+    });
+  });
+
+  it("fails closed when the allowlist call is rejected on-chain", async () => {
+    vi.resetModules();
+    mocks.getTransaction.mockResolvedValueOnce({ status: "FAILED" } as never);
+    const { allowRelayer } = await import("./session-key-usage");
+
+    await expect(
+      allowRelayer(Keypair.random(), Address.fromString(Keypair.random().publicKey()))
+    ).rejects.toThrow(/set_sponsor failed on-chain/);
   });
 });
