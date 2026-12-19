@@ -789,6 +789,23 @@ mod tests {
     }
 
     #[test]
+    fn test_get_pending_admins_returns_all_candidates() {
+        let (env, client, _admin) = setup();
+        // No candidates proposed yet: documented behavior is an empty list.
+        assert_eq!(client.get_pending_admins(), Vec::new(&env));
+
+        let first = Address::generate(&env);
+        let second = Address::generate(&env);
+        client.propose_admin(&first);
+        client.propose_admin(&second);
+
+        let pending = client.get_pending_admins();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.contains(&first));
+        assert!(pending.contains(&second));
+    }
+
+    #[test]
     fn test_role_member_cap_enforced() {
         let (env, client, _admin) = setup();
         env.budget().reset_unlimited();
