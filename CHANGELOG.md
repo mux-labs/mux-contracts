@@ -4,6 +4,7 @@
 
 ### Added
 
+- **mux-permissions**: Focused `initialize` test pinning documented behavior (admin persisted, admin-gated calls work, re-init rejected).
 - **bindings**: Focused `getOwner` test pinning simulation-only reads (no fee, no signing, throwaway source) and loud failure on empty/malformed owner values.
 - **mux-registry**: `TooManyContracts` error and 128-contract cap enforced in `register()`.
 - **mux-registry**: `check_version(name, expected)` read-only query that returns `bool` without mutating storage.
@@ -22,6 +23,8 @@
 - **mux-spending-policy**: Focused `get_policy` test pinning documented behavior (returns the spend limit for an account/asset pair, `PolicyNotFound` for other pairs).
 - **mux-account**: Focused `execute` test asserting checks-effects-interactions ordering (up-front spend check with no storage write, target invoked before the debit is persisted, debit written after the call returns).
 - **mux-permissions**: Focused `propose_admin` test pinning admin-only auth and pending-list addition.
+- **mux-permissions**: Focused test pinning `set_metadata` documented behavior (admin-only, overwrite, `meta_set` event).
+- **mux-permissions**: Focused `get_pending_admins` test asserting it returns all pending admin candidates (empty when none, all proposed candidates otherwise).
 - **mux-account**: Rust tests pinning `compute_spend_update` to its documented behavior (limit validation, no storage writes, period rollover, overflow path).
 - **mux-account**: Rust tests pinning `set_spend_limit` documented behavior (per-asset limit recorded, zero period rejected with `InvalidPeriod`).
 - **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).

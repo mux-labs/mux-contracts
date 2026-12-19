@@ -716,6 +716,31 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        // Documented behavior: initialize with an admin address.
+        assert!(client.try_initialize(&admin).is_ok());
+
+        // The admin address is persisted and used for admin-gated calls.
+        let stored: Address = env.as_contract(&contract_id, || {
+            env.storage().instance().get(&DataKey::Admin).unwrap()
+        });
+        assert_eq!(stored, admin);
+        assert!(client.try_create_role(&symbol_short!("editor"), &Vec::new(&env)).is_ok());
+
+        // Re-initializing is rejected.
+        assert_eq!(
+            client.try_initialize(&admin),
+            Err(Ok(MuxPermissionsError::AlreadyInitialized))
+        );
+    }
+
+    #[test]
     fn test_initialize_emits_event() {
         let env = Env::default();
         env.mock_all_auths();
@@ -761,6 +786,23 @@ mod tests {
         let (_env, client, _admin) = setup();
         client.set_admin_threshold(&3);
         assert_eq!(client.get_admin_threshold(), 3);
+    }
+
+    #[test]
+    fn test_get_pending_admins_returns_all_candidates() {
+        let (env, client, _admin) = setup();
+        // No candidates proposed yet: documented behavior is an empty list.
+        assert_eq!(client.get_pending_admins(), Vec::new(&env));
+
+        let first = Address::generate(&env);
+        let second = Address::generate(&env);
+        client.propose_admin(&first);
+        client.propose_admin(&second);
+
+        let pending = client.get_pending_admins();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.contains(&first));
+        assert!(pending.contains(&second));
     }
 
     #[test]
@@ -830,6 +872,84 @@ mod tests {
             result.is_err(),
             "upgrade must reject when admin auth is absent"
         );
+    }
+
+    /// Issue #1275: `upgrade` must be admin-only, must preserve instance
+    /// storage (admin, roles, pending admin state) and must extend the
+    /// instance storage TTL.
+    #[test]
+    fn test_upgrade_preserves_instance_storage_and_extends_ttl() {
+        use soroban_sdk::testutils::storage::Instance as _;
+        use soroban_sdk::testutils::Ledger as _;
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        // Seed roles and pending-admin state in instance storage.
+        let user = Address::generate(&env);
+        let role = symbol_short!("operator");
+        let perm = symbol_short!("execute");
+        let mut perms: Vec<Symbol> = Vec::new(&env);
+        perms.push_back(perm.clone());
+        client.create_role(&role, &perms);
+        client.grant_role(&user, &role);
+        let candidate = Address::generate(&env);
+        client.propose_admin(&candidate);
+
+        // Age the instance storage so the TTL extension is observable.
+        env.ledger().with_mut(|li| {
+            li.sequence_number += 1_000;
+        });
+        let ttl_before = env.as_contract(&contract_id, || {
+            env.storage().instance().get_ttl()
+        });
+
+        let fake_hash = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+        assert!(client.try_upgrade(&fake_hash).is_ok());
+
+        // Instance storage preserved across the upgrade.
+        env.as_contract(&contract_id, || {
+            let stored: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::Admin)
+                .unwrap();
+            assert_eq!(stored, admin, "admin must be preserved across upgrade");
+            let members: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RoleMembers(role.clone()))
+                .unwrap();
+            assert!(members.contains(&user), "role members must be preserved");
+            let stored_perms: Vec<Symbol> = env
+                .storage()
+                .instance()
+                .get(&DataKey::RolePermissions(role.clone()))
+                .unwrap();
+            assert!(stored_perms.contains(&perm), "role permissions must be preserved");
+            let pending: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::PendingAdmins)
+                .unwrap();
+            assert!(pending.contains(&candidate), "pending admins must be preserved");
+        });
+        assert!(client.has_permission(&user, &perm));
+        assert!(client.get_pending_admins().contains(&candidate));
+
+        // TTL extended to TTL_EXTEND_TO.
+        let ttl_after = env.as_contract(&contract_id, || {
+            env.storage().instance().get_ttl()
+        });
+        assert!(
+            ttl_after > ttl_before,
+            "upgrade must extend the instance storage TTL"
+        );
+        assert_eq!(ttl_after, TTL_EXTEND_TO);
     }
 
     #[test]
@@ -1346,6 +1466,51 @@ mod tests {
         // init + meta_set
         assert_eq!(events.len(), 2);
         assert_eq!(topic_action(&env, &events, 1), symbol_short!("meta_set"));
+    }
+
+    /// Focused test for the documented `set_metadata` contract (#1283):
+    /// admin-only access, overwriting previously stored metadata, and emitting
+    /// a `meta_set` audit event.
+    #[test]
+    fn test_set_metadata_documented_behavior() {
+        // Admin-only: without admin auth the call must fail closed.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let meta = RegistryMeta {
+            name: String::from_str(&env, "registry"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        assert!(client.try_set_metadata(&meta).is_err());
+        assert!(client.get_metadata().is_none());
+
+        // With admin auth: overwrites previous metadata and emits `meta_set`.
+        let (env, client, _admin) = setup();
+        let meta1 = RegistryMeta {
+            name: String::from_str(&env, "v1"),
+            version: String::from_str(&env, "1.0.0"),
+            description: String::from_str(&env, "first"),
+        };
+        let meta2 = RegistryMeta {
+            name: String::from_str(&env, "v2"),
+            version: String::from_str(&env, "2.0.0"),
+            description: String::from_str(&env, "second"),
+        };
+        client.set_metadata(&meta1);
+        client.set_metadata(&meta2);
+        let stored = client.get_metadata().unwrap();
+        assert_eq!(stored.name, meta2.name);
+        assert_eq!(stored.version, meta2.version);
+        assert_eq!(stored.description, meta2.description);
+
+        let events = env.events().all();
+        // init + meta_set (first) + meta_set (overwrite)
+        assert_eq!(events.len(), 3);
+        assert_eq!(topic_action(&env, &events, 1), symbol_short!("meta_set"));
+        assert_eq!(topic_action(&env, &events, 2), symbol_short!("meta_set"));
     }
 }
 
