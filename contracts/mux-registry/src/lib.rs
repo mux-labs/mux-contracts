@@ -377,6 +377,62 @@ mod tests {
         assert!(client.list_contracts().contains(&name));
     }
 
+    #[test]
+    fn test_register_with_metadata_documented_behavior() {
+        let (env, client, _admin) = setup();
+        let name = symbol_short!("account");
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Mux account contract");
+        let author = String::from_str(&env, "mux-labs");
+        let repository = String::from_str(&env, "https://github.com/mux-labs/mux-contracts");
+
+        // Register with full metadata. Admin only.
+        client.register_with_metadata(&name, &version, &description, &author, &repository);
+        assert_eq!(client.get_version(&name), version);
+        let meta = client.get_metadata(&name);
+        assert_eq!(meta.version, version);
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+        assert_eq!(meta.repository, repository);
+
+        // Update existing contract metadata.
+        let updated_version = String::from_str(&env, "1.1.0");
+        let updated_description = String::from_str(&env, "Updated account contract");
+        client.register_with_metadata(
+            &name,
+            &updated_version,
+            &updated_description,
+            &author,
+            &repository,
+        );
+        assert_eq!(client.get_version(&name), updated_version);
+        let updated = client.get_metadata(&name);
+        assert_eq!(updated.version, updated_version);
+        assert_eq!(updated.description, updated_description);
+
+        // Admin only: unauthorized caller cannot register metadata.
+        let unauth_env = Env::default();
+        let unauth_id = unauth_env.register_contract(None, MuxRegistry);
+        let unauth_client = MuxRegistryClient::new(&unauth_env, &unauth_id);
+        let stored_admin = Address::generate(&unauth_env);
+        unauth_env.as_contract(&unauth_id, || {
+            unauth_env
+                .storage()
+                .instance()
+                .set(&DataKey::Admin, &stored_admin);
+        });
+        let unauth_name = symbol_short!("factory");
+        let result = unauth_client.try_register_with_metadata(
+            &unauth_name,
+            &String::from_str(&unauth_env, "1.0.0"),
+            &String::from_str(&unauth_env, "desc"),
+            &String::from_str(&unauth_env, "author"),
+            &String::from_str(&unauth_env, "repo"),
+        );
+        assert!(result.is_err());
+        assert!(unauth_client.try_get_version(&unauth_name).is_err());
+    }
+
     /// The admin guard fails closed before a write when no admin is stored,
     /// and lets the stored admin authorize a registration.
     #[test]
