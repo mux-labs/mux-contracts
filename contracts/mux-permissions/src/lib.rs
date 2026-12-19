@@ -738,6 +738,20 @@ mod tests {
     }
 
     #[test]
+    fn test_get_admin_threshold_defaults_to_one() {
+        let (_env, client, _admin) = setup();
+        // Never explicitly set: documented default is 1.
+        assert_eq!(client.get_admin_threshold(), 1);
+    }
+
+    #[test]
+    fn test_get_admin_threshold_returns_current_value() {
+        let (_env, client, _admin) = setup();
+        client.set_admin_threshold(&3);
+        assert_eq!(client.get_admin_threshold(), 3);
+    }
+
+    #[test]
     fn test_role_member_cap_enforced() {
         let (env, client, _admin) = setup();
         env.budget().reset_unlimited();
