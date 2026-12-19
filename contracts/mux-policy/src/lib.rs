@@ -441,6 +441,20 @@ mod tests {
     }
 
     #[test]
+    fn test_require_admin_unauthorized_caller_is_rejected() {
+        // No mock_all_auths: admin is stored but has not authorized the call,
+        // so `admin.require_auth()` inside require_admin must reject.
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPolicy);
+        let admin = Address::generate(&env);
+        env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Admin, &admin);
+        });
+        let result = env.as_contract(&contract_id, || MuxPolicy::require_admin(&env));
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn test_require_admin_rejects_unauthorized_caller() {
         // No mock_all_auths: admin is stored but has not authorized the call.
         let env = Env::default();
