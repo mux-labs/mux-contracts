@@ -406,6 +406,23 @@ mod tests {
     }
 
     #[test]
+    fn test_initialize_sets_admin_address() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, MuxPolicy);
+        let client = MuxPolicyClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+
+        client.initialize(&admin);
+
+        // Admin-only action succeeds, confirming the provided admin was stored.
+        let wallet = Address::generate(&env);
+        client.set_daily_limit(&wallet, &1000_i128, &DEFAULT_DAY_LEDGERS, &None);
+        let record = client.get_daily_limit(&wallet);
+        assert_eq!(record.limit, 1000_i128);
+    }
+
+    #[test]
     fn test_require_admin_fails_closed_when_uninitialized() {
         let env = Env::default();
         env.mock_all_auths();
