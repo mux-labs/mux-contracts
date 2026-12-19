@@ -17,6 +17,7 @@
 - **bindings**: Type-level test asserting `MuxContractIds` and `DEFAULT_ADDRESSES` share the same key set.
 - **mux-account-factory**: Rust test covering `initialize` (records admin, optional for deploys, `AlreadyInitialized` on second call).
 - **mux-policy**: Rust tests pinning `set_daily_limit` documented behavior (`day_ledgers`, optional `registry_id`, `lmt_set` event, `TooManyWallets` cap).
+- **mux-policy**: Rust tests pinning `reset_daily_counter` documented behavior (admin-only, clears `spent`, fresh window, `LimitNotFound`).
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),

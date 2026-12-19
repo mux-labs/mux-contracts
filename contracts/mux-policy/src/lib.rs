@@ -521,6 +521,41 @@ mod tests {
         assert_eq!(ev_day_ledgers, 50);
     }
 
+    // ── #1265: reset_daily_counter documented behavior ──────────────────────
+
+    #[test]
+    fn test_reset_daily_counter_documented_behavior() {
+        let (env, client, admin) = setup();
+        let wallet = Address::generate(&env);
+
+        env.ledger().set_sequence_number(100);
+        client.set_daily_limit(&wallet, &1000_i128, &50_u32, &None);
+        client.record_spend(&wallet, &400_i128);
+        assert_eq!(client.get_daily_limit(&wallet).spent, 400);
+
+        // Admin-only: the stored admin must authorize the reset.
+        env.ledger().set_sequence_number(120);
+        client.reset_daily_counter(&wallet);
+        assert_eq!(env.auths().last().unwrap().0, admin);
+
+        // `spent` is cleared and a fresh window starts from the current ledger.
+        let record = client.get_daily_limit(&wallet);
+        assert_eq!(record.spent, 0);
+        assert_eq!(record.reset_ledger, 170);
+        assert_eq!(record.day_ledgers, 50);
+        assert_eq!(record.limit, 1000);
+    }
+
+    #[test]
+    fn test_reset_daily_counter_limit_not_found() {
+        let (env, client, _admin) = setup();
+        let wallet = Address::generate(&env);
+        assert_eq!(
+            client.try_reset_daily_counter(&wallet),
+            Err(Ok(MuxPolicyError::LimitNotFound))
+        );
+    }
+
     #[test]
     fn test_set_daily_limit_too_many_wallets() {
         let (env, client, _admin) = setup();
