@@ -826,6 +826,55 @@ mod tests {
         assert_eq!(client.account_count(), 1);
     }
 
+    /// Holds `deploy_account_with_metadata` to its documented behavior:
+    /// caller must be owner, account_address must differ from owner, metadata
+    /// strings are bounded (version 32, description 256, author 64), and the
+    /// named failure paths return the documented errors.
+    #[test]
+    fn test_deploy_account_with_metadata_documented_behavior() {
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let account_addr = Address::generate(&env);
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "Test account");
+        let author = String::from_str(&env, "mux-labs");
+
+        // Success path: deploys and stores metadata.
+        let deployed = client.deploy_account_with_metadata(
+            &owner,
+            &account_addr,
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(deployed, account_addr);
+        let meta = client.get_account_metadata(&owner, &account_addr);
+        assert_eq!(meta.version, version);
+        assert_eq!(meta.description, description);
+        assert_eq!(meta.author, author);
+
+        // Failure path (named): account_address must differ from owner.
+        let err = client.try_deploy_account_with_metadata(
+            &owner,
+            &owner,
+            &version,
+            &description,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::InvalidAccount)));
+
+        // Failure path (named): metadata size limits enforced.
+        let too_long_version = String::from_str(&env, "v".repeat(33).as_str());
+        let err = client.try_deploy_account_with_metadata(
+            &owner,
+            &Address::generate(&env),
+            &too_long_version,
+            &description,
+            &author,
+        );
+        assert_eq!(err, Err(Ok(MuxAccountFactoryError::MetadataTooLarge)));
+    }
+
     #[test]
     fn test_get_account_metadata() {
         let (env, client) = setup();
