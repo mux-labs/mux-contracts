@@ -693,6 +693,18 @@ mod tests {
         soroban_sdk::Symbol::from_val(env, &topics.get(1).unwrap())
     }
 
+    #[test]
+    fn test_set_admin_threshold_requires_admin_auth() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, MuxPermissions);
+        let client = MuxPermissionsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        // No auth mocked: set_admin_threshold must fail closed.
+        let res = client.try_set_admin_threshold(&2);
+        assert!(res.is_err());
+    }
+
     fn setup() -> (Env, MuxPermissionsClient<'static>, Address) {
         let env = Env::default();
         env.mock_all_auths();
