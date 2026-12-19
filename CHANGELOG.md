@@ -23,6 +23,7 @@
 - **mux-account**: Rust tests pinning `set_spend_limit` documented behavior (per-asset limit recorded, zero period rejected with `InvalidPeriod`).
 - **examples**: `examples/authorize-flow.test.ts` exercises the documented end-to-end authorization flow, including the fail-closed path after session-key revocation (#1254).
 - **examples**: `examples/session-key-usage.test.ts` holds `executeSponsored` to its documented behavior: the relayer pays the fee while the session key still authorizes, sponsorship never widens scope, and a rejected sponsored call fails closed (#1255).
+- **examples**: `examples/session-key-usage.test.ts` holds `readNonce` to its documented behavior: it returns the account's current transaction nonce (the value execution entrypoints require and advance by one) and fails closed when the simulation returns no value (#1273).
 - **bindings**: Tests pinning `initializeAccount` to its documented behavior (owner keypair is the caller and owner, guardians forwarded).
 - **mux-permissions**: Test pinning `stored_admin` to read the admin directly from instance storage.
 - **mux-wallet-registry**: Rust tests pinning `get_wallet` to return the registered address and `WalletNotFound` for unknown names.
