@@ -1308,6 +1308,43 @@ mod tests {
         assert_eq!(client.account_count(), 0);
     }
 
+    /// Holds `account_count` to its documented behavior: global monotonically-
+    /// increasing counter across all owners; increments by 1 only on successful
+    /// new `deploy_account` / `deploy_account_with_metadata` calls; re-deploying
+    /// an already-registered account is idempotent and does not increment.
+    #[test]
+    fn test_account_count_documented_behavior() {
+        let (env, client) = setup();
+        let owner_a = Address::generate(&env);
+        let owner_b = Address::generate(&env);
+        let account_a1 = Address::generate(&env);
+        let account_a2 = Address::generate(&env);
+        let account_b1 = Address::generate(&env);
+
+        assert_eq!(client.account_count(), 0);
+
+        // Increments on successful deploy_account for a new account.
+        client.deploy_account(&owner_a, &account_a1);
+        assert_eq!(client.account_count(), 1);
+
+        // Global across all owners (not per-owner).
+        client.deploy_account(&owner_b, &account_b1);
+        assert_eq!(client.account_count(), 2);
+
+        // Increments on successful deploy_account_with_metadata for a new account.
+        let version = String::from_str(&env, "1.0.0");
+        let description = String::from_str(&env, "d");
+        let author = String::from_str(&env, "a");
+        client.deploy_account_with_metadata(&owner_a, &account_a2, &version, &description, &author);
+        assert_eq!(client.account_count(), 3);
+
+        // Re-deploying an already-registered account is idempotent: no increment.
+        client.deploy_account(&owner_a, &account_a1);
+        assert_eq!(client.account_count(), 3);
+        client.deploy_account_with_metadata(&owner_a, &account_a2, &version, &description, &author);
+        assert_eq!(client.account_count(), 3);
+    }
+
     /// `initialize` is optional: deploys work without it, `upgrade` fails closed
     /// with `NotInitialized`, and a second `initialize` is `AlreadyInitialized`.
     #[test]
