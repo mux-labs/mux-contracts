@@ -1516,6 +1516,35 @@ mod integration_tests {
         assert!(pending.contains(&candidate_b));
     }
 
+    /// propose_admin is documented as admin-only and must add the proposed
+    /// address to the pending list. A non-admin caller must be rejected and
+    /// must not mutate the pending list.
+    #[test]
+    fn test_propose_admin_is_admin_only_and_adds_to_pending_list() {
+        let (env, client, _admin, _contract_id) = setup_integration();
+        let candidate = Address::generate(&env);
+
+        // Admin call succeeds and records the candidate as pending.
+        client.propose_admin(&candidate);
+        assert!(
+            client.get_pending_admins().contains(&candidate),
+            "propose_admin must add the proposed address to the pending list"
+        );
+
+        // A non-admin caller must be rejected and must not add to the list.
+        let other_candidate = Address::generate(&env);
+        env.set_auths(&[]);
+        let res = client.try_propose_admin(&other_candidate);
+        assert!(
+            res.is_err(),
+            "propose_admin must reject a caller that is not the admin"
+        );
+        assert!(
+            !client.get_pending_admins().contains(&other_candidate),
+            "a rejected propose_admin must not add to the pending list"
+        );
+    }
+
     // ── symbol_short length audit (#496) ─────────────────────────────────────
 
     #[test]
