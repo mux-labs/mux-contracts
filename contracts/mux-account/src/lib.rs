@@ -1405,6 +1405,49 @@ mod tests {
         assert_eq!(result, Err(Ok(MuxAccountError::AlreadyInitialized)));
     }
 
+    /// Pins the documented behavior of `initialize`: "Initialize the account
+    /// with an owner and optional guardian set."
+    #[test]
+    fn test_initialize_sets_owner_and_guardian_set() {
+        let (env, client, owner, _cid) = setup();
+        assert_eq!(client.try_owner(), Err(Ok(MuxAccountError::NotInitialized)));
+
+        let g1 = Address::generate(&env);
+        let g2 = Address::generate(&env);
+        let guardians = soroban_sdk::vec![&env, g1, g2];
+        client.initialize(&owner, &guardians);
+
+        // The owner, and only the owner, authorizes initialization.
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, owner);
+
+        assert_eq!(client.owner(), owner);
+        assert_eq!(client.guardians(), guardians);
+        assert_eq!(client.nonce(), 0_u64);
+        assert_eq!(client.delegates().len(), 0);
+
+        // Failure path: once initialized, a second call is rejected and the
+        // stored owner and guardian set are left untouched.
+        let other_owner = Address::generate(&env);
+        let other_guardians = soroban_sdk::vec![&env, Address::generate(&env)];
+        assert_eq!(
+            client.try_initialize(&other_owner, &other_guardians),
+            Err(Ok(MuxAccountError::AlreadyInitialized))
+        );
+        assert_eq!(client.owner(), owner);
+        assert_eq!(client.guardians(), guardians);
+    }
+
+    /// The guardian set is optional: an empty set initializes the account.
+    #[test]
+    fn test_initialize_accepts_empty_guardian_set() {
+        let (env, client, owner, _cid) = setup();
+        assert_eq!(client.try_initialize(&owner, &Vec::new(&env)), Ok(Ok(())));
+        assert_eq!(client.owner(), owner);
+        assert_eq!(client.guardians().len(), 0);
+    }
+
     #[test]
     fn test_set_and_remove_delegate() {
         let (env, client, owner, _cid) = setup();
@@ -2074,6 +2117,77 @@ mod tests {
                 method: symbol_short!("ping"),
             },
         ]
+    }
+
+    /// Pins the documented behavior of `revoke_session_key`: "Revoke a
+    /// registered session key. Owner only."
+    #[test]
+    fn test_revoke_session_key_revokes_registered_key_with_owner_auth() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let session_key = Address::generate(&env);
+        client.register_session_key(
+            &session_key,
+            &(env.ledger().timestamp() + 60),
+            &pay_scope(&env),
+        );
+        assert!(client.is_session_key_valid(&session_key));
+
+        client.revoke_session_key(&session_key);
+
+        // Owner only: the owner is the sole authorizer of the revocation.
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, owner);
+
+        // The key is no longer usable even though it has not expired.
+        assert!(!client.is_session_key_valid(&session_key));
+    }
+
+    /// Failure path: only a *registered* session key can be revoked.
+    #[test]
+    fn test_revoke_session_key_rejects_unregistered_key() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let unknown = Address::generate(&env);
+        assert_eq!(
+            client.try_revoke_session_key(&unknown),
+            Err(Ok(MuxAccountError::Unauthorized))
+        );
+        assert!(!client.is_session_key_valid(&unknown));
+    }
+
+    /// Failure path: a non-owner (including the session key itself) cannot
+    /// revoke, and the key stays valid until the owner does.
+    #[test]
+    fn test_revoke_session_key_rejects_non_owner() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let session_key = Address::generate(&env);
+        client.register_session_key(
+            &session_key,
+            &(env.ledger().timestamp() + 60),
+            &pay_scope(&env),
+        );
+
+        let attacker = Address::generate(&env);
+        for signer in [&attacker, &session_key] {
+            env.mock_auths(&[MockAuth {
+                address: signer,
+                invoke: &MockAuthInvoke {
+                    contract: &cid,
+                    fn_name: "revoke_session_key",
+                    args: (session_key.clone(),).into_val(&env),
+                    sub_invokes: &[],
+                },
+            }]);
+            assert!(client.try_revoke_session_key(&session_key).is_err());
+            assert!(client.is_session_key_valid(&session_key));
+        }
+
+        env.mock_all_auths();
+        client.revoke_session_key(&session_key);
+        assert!(!client.is_session_key_valid(&session_key));
     }
 
     #[test]
