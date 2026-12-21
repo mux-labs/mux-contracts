@@ -3496,4 +3496,115 @@ mod tests {
         ];
         // symbol_short! validates length at compile time; reaching here is sufficient.
     }
+
+    // ── #1363: owner documented behavior ─────────────────────────────────────
+
+    /// Holds `owner` to its documented behavior: "Return the current owner."
+    /// It returns the owner stored right now — read on every call, not a
+    /// snapshot taken at `initialize` — and needs no authorization (it is a
+    /// Public entrypoint in docs/entrypoint-matrix.md).
+    #[test]
+    fn test_owner_returns_current_owner() {
+        let (env, client, owner) = setup_without_auth();
+
+        // No auths are mocked, so this only passes if `owner` is a plain read.
+        assert_eq!(client.owner(), owner);
+
+        // "Current": a change to the stored owner is reflected immediately.
+        let rotated = Address::generate(&env);
+        env.as_contract(&client.address, || {
+            env.storage().instance().set(&DataKey::Owner, &rotated);
+        });
+        assert_eq!(client.owner(), rotated);
+    }
+
+    /// Failure path: before `initialize` there is no owner to return, so
+    /// `owner` fails closed with `NotInitialized` instead of a default address.
+    #[test]
+    fn test_owner_before_initialize_returns_not_initialized() {
+        let (env, client, owner, _cid) = setup();
+        assert_eq!(client.try_owner(), Err(Ok(MuxAccountError::NotInitialized)));
+
+        client.initialize(&owner, &Vec::new(&env));
+        assert_eq!(client.owner(), owner);
+    }
+
+    // ── #1359: unpause documented behavior ───────────────────────────────────
+
+    /// Holds `unpause` to its documented behavior: "Unpause the contract —
+    /// restores normal operation." Entrypoints that `pause` made return
+    /// `Unauthorized` work again once the owner unpauses, and an `unpaused`
+    /// audit event is emitted.
+    #[test]
+    fn test_unpause_restores_normal_operation() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let delegate = Address::generate(&env);
+        let asset = Address::generate(&env);
+
+        client.pause();
+        assert_eq!(
+            client.try_set_delegate(&delegate, &1000_u64, &true),
+            Err(Ok(MuxAccountError::Unauthorized))
+        );
+        assert_eq!(
+            client.try_set_spend_limit(&asset, &500_i128, &100_u32),
+            Err(Ok(MuxAccountError::Unauthorized))
+        );
+
+        client.unpause();
+
+        // The owner authorized the unpause, and an `unpaused` event was emitted.
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, owner);
+        let events = env.events().all();
+        assert_eq!(
+            topic_action(&env, &events, events.len() - 1),
+            symbol_short!("unpaused")
+        );
+
+        // Normal operation is restored: the same calls now succeed.
+        assert!(!client.is_paused());
+        client.set_delegate(&delegate, &1000_u64, &true);
+        assert!(client.delegates().contains_key(delegate));
+        client.set_spend_limit(&asset, &500_i128, &100_u32);
+        client.debit_spend(&asset, &200_i128);
+    }
+
+    /// Failure path: only the owner can unpause. A third party's signature
+    /// leaves the account paused, and an account that was never initialized
+    /// fails closed with `NotInitialized`.
+    #[test]
+    fn test_unpause_by_non_owner_keeps_account_paused() {
+        let (env, client, owner, cid) = setup();
+        assert_eq!(
+            client.try_unpause(),
+            Err(Ok(MuxAccountError::NotInitialized))
+        );
+
+        client.initialize(&owner, &Vec::new(&env));
+        client.pause();
+
+        let attacker = Address::generate(&env);
+        env.mock_auths(&[MockAuth {
+            address: &attacker,
+            invoke: &MockAuthInvoke {
+                contract: &cid,
+                fn_name: "unpause",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(client.try_unpause().is_err());
+        assert!(client.is_paused());
+
+        // Still paused: guarded entrypoints keep failing even with the owner's auth.
+        env.mock_all_auths();
+        let delegate = Address::generate(&env);
+        assert_eq!(
+            client.try_set_delegate(&delegate, &1000_u64, &true),
+            Err(Ok(MuxAccountError::Unauthorized))
+        );
+    }
 }
