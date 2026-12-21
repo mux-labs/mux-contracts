@@ -3607,4 +3607,120 @@ mod tests {
             Err(Ok(MuxAccountError::Unauthorized))
         );
     }
+
+    // ── #1364: delegates documented behavior ─────────────────────────────────
+
+    /// Holds `delegates` to its documented behavior: "Return all active
+    /// delegates." Every delegate whose `expires_at` is still ahead of the
+    /// ledger timestamp is returned with the exact info it was set with;
+    /// delegates that have expired (`now >= expires_at`) or were removed are
+    /// left out. It is a public read (docs/entrypoint-matrix.md: P), so the
+    /// call itself records no authorization.
+    #[test]
+    fn test_delegates_returns_all_active_delegates() {
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        env.ledger().set_timestamp(1_000);
+
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let carol = Address::generate(&env);
+        let removed = Address::generate(&env);
+        client.set_delegate(&alice, &2_000_u64, &true);
+        client.set_delegate(&bob, &1_500_u64, &false);
+        client.set_delegate(&carol, &1_001_u64, &true);
+        client.set_delegate(&removed, &5_000_u64, &true);
+        client.remove_delegate(&removed);
+
+        let info = |address: &Address, expires_at: u64, can_spend: bool| DelegateInfo {
+            address: address.clone(),
+            expires_at,
+            can_spend,
+        };
+
+        // All three live delegates are returned, each with its stored info;
+        // the removed delegate is not.
+        let mut expected: Map<Address, DelegateInfo> = Map::new(&env);
+        expected.set(alice.clone(), info(&alice, 2_000, true));
+        expected.set(bob.clone(), info(&bob, 1_500, false));
+        expected.set(carol.clone(), info(&carol, 1_001, true));
+        assert_eq!(client.delegates(), expected);
+        assert!(env.auths().is_empty());
+
+        // At its expiry timestamp a delegate is no longer active.
+        env.ledger().set_timestamp(1_001);
+        expected.remove(carol.clone());
+        assert_eq!(client.delegates(), expected);
+
+        // Once every delegate has expired, none are returned.
+        env.ledger().set_timestamp(2_000);
+        assert_eq!(client.delegates(), Map::new(&env));
+
+        // Renewing a delegate makes it active again with the new info.
+        client.set_delegate(&bob, &3_000_u64, &true);
+        let mut renewed: Map<Address, DelegateInfo> = Map::new(&env);
+        renewed.set(bob.clone(), info(&bob, 3_000, true));
+        assert_eq!(client.delegates(), renewed);
+    }
+
+    /// Failure path: before `initialize` there is no delegate set to read, so
+    /// `delegates` fails closed with `NotInitialized` instead of returning an
+    /// empty map; once initialized with no delegates it returns an empty map.
+    #[test]
+    fn test_delegates_before_initialize_returns_not_initialized() {
+        let (env, client, owner, _cid) = setup();
+        assert_eq!(
+            client.try_delegates(),
+            Err(Ok(MuxAccountError::NotInitialized))
+        );
+
+        client.initialize(&owner, &Vec::new(&env));
+        assert_eq!(client.delegates(), Map::new(&env));
+    }
+
+    // ── #1360: is_paused documented behavior ─────────────────────────────────
+
+    /// Holds `is_paused` to its documented behavior: "Return whether the
+    /// contract is currently paused." It is `false` for an account that was
+    /// never paused, `true` after `pause`, `false` again after `unpause`, and
+    /// tracks every later toggle. It is a public read
+    /// (docs/entrypoint-matrix.md: P), so the call records no authorization.
+    #[test]
+    fn test_is_paused_reports_current_pause_state() {
+        let (env, client, owner, _cid) = setup();
+
+        // Never paused, not even initialized yet.
+        assert!(!client.is_paused());
+        client.initialize(&owner, &Vec::new(&env));
+        assert!(!client.is_paused());
+        assert!(env.auths().is_empty());
+
+        for _ in 0..2 {
+            client.pause();
+            assert!(client.is_paused());
+            assert!(env.auths().is_empty());
+
+            client.unpause();
+            assert!(!client.is_paused());
+        }
+    }
+
+    /// "Currently": `is_paused` reads the stored pause flag on every call
+    /// rather than caching it, and needs no authorization to do so — it works
+    /// with no auths mocked at all.
+    #[test]
+    fn test_is_paused_reads_stored_flag_without_auth() {
+        let (env, client, _owner) = setup_without_auth();
+        assert!(!client.is_paused());
+
+        env.as_contract(&client.address, || {
+            env.storage().instance().set(&DataKey::Paused, &true);
+        });
+        assert!(client.is_paused());
+
+        env.as_contract(&client.address, || {
+            env.storage().instance().set(&DataKey::Paused, &false);
+        });
+        assert!(!client.is_paused());
+    }
 }
