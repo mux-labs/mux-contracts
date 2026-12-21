@@ -36,7 +36,7 @@
 //  guardians                           P     ✅ test_guardians_query_*
 //  register_session_key                A     ✅ test_execute_with_session_*
 //  revoke_session_key                  A     ✅ test_execute_with_session_rejects_*
-//  is_session_key_valid                P     ⬜ NOT YET TESTED — see Step 1
+//  is_session_key_valid                P     ✅ test_is_session_key_valid_true_only_*
 //  execute_with_session                U     ✅ test_execute_with_session_dispatches_*
 //  execute_with_session_sponsored      A+U   ✅ test_sponsored_execution_*
 //  set_metadata / get_metadata         A/P   ✅ test_set_and_get_metadata
@@ -1460,6 +1460,57 @@ mod tests {
     }
 
     #[test]
+    fn test_get_delegate_returns_info_only_while_delegate_is_active() {
+        let (env, client, owner, _cid) = setup();
+        let delegate = Address::generate(&env);
+
+        // Failure path: there is no delegate map before initialization.
+        assert_eq!(
+            client.try_get_delegate(&delegate),
+            Err(Ok(MuxAccountError::NotInitialized))
+        );
+
+        client.initialize(&owner, &Vec::new(&env));
+
+        // A delegate that was never set is not found.
+        assert_eq!(
+            client.try_get_delegate(&delegate),
+            Err(Ok(MuxAccountError::DelegateNotFound))
+        );
+
+        // An active delegate returns exactly the stored information.
+        let expiry = env.ledger().timestamp() + 100;
+        client.set_delegate(&delegate, &expiry, &false);
+        let expected = DelegateInfo {
+            address: delegate.clone(),
+            expires_at: expiry,
+            can_spend: false,
+        };
+        assert_eq!(client.get_delegate(&delegate), expected);
+
+        // Still active one second before expiry...
+        env.ledger().set_timestamp(expiry - 1);
+        assert_eq!(client.get_delegate(&delegate), expected);
+
+        // ...but no longer returned once the expiry timestamp is reached.
+        env.ledger().set_timestamp(expiry);
+        assert_eq!(
+            client.try_get_delegate(&delegate),
+            Err(Ok(MuxAccountError::DelegateExpired))
+        );
+
+        // A removed delegate is not found.
+        let removed = Address::generate(&env);
+        client.set_delegate(&removed, &(expiry + 100), &true);
+        assert!(client.get_delegate(&removed).can_spend);
+        client.remove_delegate(&removed);
+        assert_eq!(
+            client.try_get_delegate(&removed),
+            Err(Ok(MuxAccountError::DelegateNotFound))
+        );
+    }
+
+    #[test]
     fn test_delegates_filters_expired_delegates() {
         let (env, client, owner, _cid) = setup();
         client.initialize(&owner, &Vec::new(&env));
@@ -1815,6 +1866,56 @@ mod tests {
     }
 
     #[test]
+    fn test_acquire_guard_rejects_reentry_and_locks_out_until_released() {
+        let (env, client, owner, cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        let asset = Address::generate(&env);
+        client.set_spend_limit(&asset, &100_i128, &100_u32);
+        let target = env.register_contract(None, ExecuteTarget);
+        let ping = symbol_short!("ping");
+        let args: Vec<Val> = Vec::new(&env);
+        let guard_held = || {
+            env.as_contract(&cid, || {
+                env.storage()
+                    .instance()
+                    .get::<DataKey, bool>(&DataKey::Executing)
+                    .unwrap_or(false)
+            })
+        };
+
+        // No call in progress: the guard is acquired and set.
+        assert!(!guard_held());
+        let first = env.as_contract(&cid, || MuxAccount::acquire_guard(&env));
+        assert_eq!(first, Ok(()));
+        assert!(guard_held());
+
+        // A call is already in progress: rejected, and the guard stays set.
+        let second = env.as_contract(&cid, || MuxAccount::acquire_guard(&env));
+        assert_eq!(second, Err(MuxAccountError::ReentrancyDetected));
+        assert!(guard_held());
+
+        // A guard that is never released locks out execute() and debit_spend().
+        assert_eq!(
+            client.try_debit_spend(&asset, &10_i128),
+            Err(Ok(MuxAccountError::ReentrancyDetected))
+        );
+        assert!(matches!(
+            client.try_execute(&target, &ping, &args, &asset, &10_i128, &0_u64),
+            Err(Ok(MuxAccountError::ReentrancyDetected))
+        ));
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 0);
+
+        // Once released, both entrypoints acquire the guard again and succeed.
+        env.as_contract(&cid, || MuxAccount::release_guard(&env));
+        assert!(!guard_held());
+        client.debit_spend(&asset, &10_i128);
+        let value = client.execute(&target, &ping, &args, &asset, &10_i128, &0_u64);
+        assert_eq!(u32::from_val(&env, &value), 7);
+        assert_eq!(recorded_limit(&env, &cid, &asset).spent, 20);
+        assert!(!guard_held());
+    }
+
+    #[test]
     fn test_execute_rejects_non_positive_spend() {
         let (env, client, owner, _cid) = setup();
         client.initialize(&owner, &Vec::new(&env));
@@ -2051,6 +2152,35 @@ mod tests {
         assert_eq!(stored.len(), 2);
         assert_eq!(stored.get(0).unwrap(), g1);
         assert_eq!(stored.get(1).unwrap(), g2);
+    }
+
+    #[test]
+    fn test_guardians_returns_initialized_set_and_fails_before_initialize() {
+        let (env, client, owner, _cid) = setup();
+
+        // Failure path: there is no guardian set before initialization.
+        assert_eq!(
+            client.try_guardians(),
+            Err(Ok(MuxAccountError::NotInitialized))
+        );
+
+        // Exactly the set passed to initialize, in the order given; the owner
+        // is not added to it.
+        let g1 = Address::generate(&env);
+        let g2 = Address::generate(&env);
+        let guardians = soroban_sdk::vec![&env, g2.clone(), g1.clone()];
+        client.initialize(&owner, &guardians);
+        assert_eq!(client.guardians(), guardians);
+        assert!(!client.guardians().contains(&owner));
+
+        // An account initialized with no guardians returns an empty set.
+        let (env, client, owner, _cid) = setup();
+        client.initialize(&owner, &Vec::new(&env));
+        assert_eq!(client.guardians(), Vec::<Address>::new(&env));
+
+        // Reading the guardian set needs no authorization.
+        let (env, client, _owner) = setup_without_auth();
+        assert_eq!(client.guardians(), Vec::<Address>::new(&env));
     }
 
     /// A single-scope list used by session-key happy-path tests. Empty-scope
@@ -2753,6 +2883,45 @@ mod tests {
             client.try_execute_with_session(&session_key, &target, &ping, &args, &0_u64),
             Err(Ok(MuxAccountError::Unauthorized))
         );
+    }
+
+    #[test]
+    fn test_is_session_key_valid_true_only_for_registered_unrevoked_unexpired_keys() {
+        let (env, client, owner, _cid) = setup();
+        let valid = |key: &Address| client.try_is_session_key_valid(key);
+        let session_key = Address::generate(&env);
+
+        // Failure path: with no owner stored there is nothing to look the key up under.
+        assert_eq!(
+            valid(&session_key),
+            Err(Ok(MuxAccountError::NotInitialized))
+        );
+
+        client.initialize(&owner, &Vec::new(&env));
+
+        // Unknown key: Ok(false), not an error.
+        assert_eq!(valid(&session_key), Ok(Ok(false)));
+
+        // Registered, not revoked, not expired: Ok(true).
+        let expires_at = env.ledger().timestamp() + 60;
+        client.register_session_key(&session_key, &expires_at, &ping_scope(&env));
+        assert_eq!(valid(&session_key), Ok(Ok(true)));
+
+        // Another key that was never registered is still unknown.
+        assert_eq!(valid(&Address::generate(&env)), Ok(Ok(false)));
+
+        // Revoked: Ok(false) even though it has not expired.
+        let revoked = Address::generate(&env);
+        client.register_session_key(&revoked, &(expires_at + 60), &ping_scope(&env));
+        assert_eq!(valid(&revoked), Ok(Ok(true)));
+        client.revoke_session_key(&revoked);
+        assert_eq!(valid(&revoked), Ok(Ok(false)));
+
+        // Expired: still valid one second before `expires_at`, Ok(false) from it on.
+        env.ledger().set_timestamp(expires_at - 1);
+        assert_eq!(valid(&session_key), Ok(Ok(true)));
+        env.ledger().set_timestamp(expires_at);
+        assert_eq!(valid(&session_key), Ok(Ok(false)));
     }
 
     #[test]
