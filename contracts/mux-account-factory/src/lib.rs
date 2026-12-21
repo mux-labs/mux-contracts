@@ -2193,4 +2193,134 @@ mod tests {
         assert_eq!(client2.get_accounts(&owner2).get(0).unwrap(), acct2);
         assert_eq!(client2.get_accounts(&Address::generate(&env2)).len(), 0);
     }
+
+    // ── #1307: deploy_account documented behavior ─────────────────────────────
+
+    /// Holds `deploy_account` to its documented behavior: `owner` authorizes
+    /// the call, `account_address` is returned and appended to the owner's
+    /// Accounts vec, the global AccountCount increments, a single
+    /// `(mux_fac, deployed)` event carries `(owner, account_address)`, no
+    /// metadata is stored, and the instance storage TTL is extended.
+    #[test]
+    fn test_deploy_account_documented_behavior() {
+        use soroban_sdk::testutils::{storage::Instance as _, Events, Ledger as _};
+
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let first = Address::generate(&env);
+        let second = Address::generate(&env);
+
+        // Another owner's account already counts toward the global AccountCount.
+        let other_owner = Address::generate(&env);
+        let other_account = Address::generate(&env);
+        client.deploy_account(&other_owner, &other_account);
+        assert_eq!(client.account_count(), 1);
+
+        // Age instance storage below the threshold so the deploy must extend it.
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+        let events_before = env.events().all().len();
+
+        assert_eq!(client.deploy_account(&owner, &first), first);
+
+        // owner.require_auth(): the owner, and nobody else, authorized it.
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, owner);
+
+        // A single `deployed` event with data (owner, account_address).
+        let events = env.events().all();
+        assert_eq!(events.len(), events_before + 1);
+        let (_, topics, data) = events.last().unwrap();
+        assert_eq!(
+            soroban_sdk::Symbol::from_val(&env, &topics.get(1).unwrap()),
+            symbol_short!("deployed")
+        );
+        assert_eq!(
+            <(Address, Address)>::from_val(&env, &data),
+            (owner.clone(), first.clone())
+        );
+
+        assert_eq!(
+            env.as_contract(&client.address, || env.storage().instance().get_ttl()),
+            TTL_EXTEND_TO
+        );
+
+        // Appended to the owner's Accounts vec; the global count increments.
+        assert_eq!(
+            client.get_accounts(&owner),
+            Vec::from_array(&env, [first.clone()])
+        );
+        assert_eq!(client.account_count(), 2);
+
+        // Without metadata: nothing is stored under (owner, account_address).
+        assert_eq!(
+            client.try_get_account_metadata(&owner, &first),
+            Err(Ok(MuxAccountFactoryError::MetadataNotFound))
+        );
+
+        // A second deploy appends after the first; other owners are untouched.
+        client.deploy_account(&owner, &second);
+        assert_eq!(
+            client.get_accounts(&owner),
+            Vec::from_array(&env, [first, second])
+        );
+        assert_eq!(client.account_count(), 3);
+        assert_eq!(
+            client.get_accounts(&other_owner),
+            Vec::from_array(&env, [other_account])
+        );
+    }
+
+    /// The documented failure paths of `deploy_account`: `InvalidAccount` when
+    /// `account_address == owner`, `TooManyAccounts` once the owner holds
+    /// `MAX_ACCOUNTS_PER_OWNER`, and rejection when someone other than `owner`
+    /// signs. None of them writes storage.
+    #[test]
+    fn test_deploy_account_documented_errors_leave_state_unchanged() {
+        use soroban_sdk::{
+            testutils::{MockAuth, MockAuthInvoke},
+            IntoVal,
+        };
+
+        let (env, client) = setup();
+        env.budget().reset_unlimited();
+        let owner = Address::generate(&env);
+
+        assert_eq!(
+            client.try_deploy_account(&owner, &owner),
+            Err(Ok(MuxAccountFactoryError::InvalidAccount))
+        );
+        assert_eq!(client.get_accounts(&owner).len(), 0);
+        assert_eq!(client.account_count(), 0);
+
+        for _ in 0..MAX_ACCOUNTS_PER_OWNER {
+            client.deploy_account(&owner, &Address::generate(&env));
+        }
+        assert_eq!(
+            client.try_deploy_account(&owner, &Address::generate(&env)),
+            Err(Ok(MuxAccountFactoryError::TooManyAccounts))
+        );
+        assert_eq!(client.get_accounts(&owner).len(), MAX_ACCOUNTS_PER_OWNER);
+        assert_eq!(client.account_count(), u64::from(MAX_ACCOUNTS_PER_OWNER));
+
+        // The caller must be `owner`: another address's signature is refused.
+        let victim = Address::generate(&env);
+        let attacker = Address::generate(&env);
+        let account = Address::generate(&env);
+        env.mock_auths(&[MockAuth {
+            address: &attacker,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "deploy_account",
+                args: (victim.clone(), account.clone()).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(client.try_deploy_account(&victim, &account).is_err());
+        assert_eq!(client.get_accounts(&victim).len(), 0);
+        assert_eq!(client.account_count(), u64::from(MAX_ACCOUNTS_PER_OWNER));
+    }
 }

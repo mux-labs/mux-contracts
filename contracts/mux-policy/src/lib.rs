@@ -1193,4 +1193,151 @@ mod tests {
         let fake_hash = soroban_sdk::BytesN::from_array(&unauth_env, &[0u8; 32]);
         assert!(unauth_client.try_upgrade(&fake_hash).is_err());
     }
+
+    // ── #1316: record_spend documented behavior ──────────────────────────────
+
+    // Each registry stub lives in its own module: two `#[contractimpl]`s that
+    // export the same function name cannot share a module.
+    mod live_registry {
+        use soroban_sdk::{contract, contractimpl, symbol_short, Env, Symbol, Vec};
+
+        /// Stand-in for a live registry: answers `list_contracts` and counts
+        /// the calls, so a test can see that `record_spend` actually asked it.
+        #[contract]
+        pub struct LiveRegistry;
+
+        #[contractimpl]
+        impl LiveRegistry {
+            pub fn list_contracts(env: Env) -> Vec<Symbol> {
+                let calls = Self::calls(env.clone());
+                env.storage()
+                    .instance()
+                    .set(&symbol_short!("calls"), &(calls + 1));
+                Vec::new(&env)
+            }
+
+            pub fn calls(env: Env) -> u32 {
+                env.storage()
+                    .instance()
+                    .get(&symbol_short!("calls"))
+                    .unwrap_or(0)
+            }
+        }
+    }
+
+    mod offline_registry {
+        use soroban_sdk::{contract, contracterror, contractimpl, Env, Symbol, Vec};
+
+        #[contracterror]
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[repr(u32)]
+        pub enum OfflineRegistryError {
+            Offline = 1,
+        }
+
+        /// A registry whose `list_contracts` returns an error.
+        #[contract]
+        pub struct OfflineRegistry;
+
+        #[contractimpl]
+        impl OfflineRegistry {
+            pub fn list_contracts(_env: Env) -> Result<Vec<Symbol>, OfflineRegistryError> {
+                Err(OfflineRegistryError::Offline)
+            }
+        }
+    }
+
+    use live_registry::{LiveRegistry, LiveRegistryClient};
+    use offline_registry::OfflineRegistry;
+
+    /// A deployed contract that is not a registry: it has no `list_contracts`.
+    #[contract]
+    struct NotARegistry;
+
+    #[contractimpl]
+    impl NotARegistry {
+        pub fn ping() -> u32 {
+            7
+        }
+    }
+
+    /// Holds `record_spend` to its documented behavior: it debits `amount`
+    /// against the wallet's daily limit, returns `LimitExceeded` (recording
+    /// nothing) when the debit would exceed the limit, and resets the counter
+    /// first once the day window has elapsed.
+    #[test]
+    fn test_record_spend_documented_behavior() {
+        let (env, client, _admin) = setup();
+        let wallet = Address::generate(&env);
+        env.ledger().set_sequence_number(100);
+        client.set_daily_limit(&wallet, &1000_i128, &50_u32, &None);
+
+        // Debits `amount`, authorized by the wallet itself.
+        client.record_spend(&wallet, &600_i128);
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, wallet);
+        assert_eq!(client.get_daily_limit(&wallet).spent, 600);
+
+        // Failure path (named): a debit past the limit is rejected and not recorded.
+        assert_eq!(
+            client.try_record_spend(&wallet, &401_i128),
+            Err(Ok(MuxPolicyError::LimitExceeded))
+        );
+        assert_eq!(client.get_daily_limit(&wallet).spent, 600);
+
+        // A debit that lands exactly on the limit is allowed.
+        client.record_spend(&wallet, &400_i128);
+        assert_eq!(client.get_daily_limit(&wallet).spent, 1000);
+
+        // The window elapses at reset_ledger = 150: the counter resets before
+        // the debit, and a new window starts from the current ledger.
+        env.ledger().set_sequence_number(150);
+        client.record_spend(&wallet, &300_i128);
+        let record = client.get_daily_limit(&wallet);
+        assert_eq!(record.spent, 300);
+        assert_eq!(record.reset_ledger, 200);
+    }
+
+    /// When the wallet's record links a `registry_id`, `record_spend` calls
+    /// `list_contracts` on that registry on every spend, and a live registry
+    /// lets the spend be recorded.
+    #[test]
+    fn test_record_spend_calls_linked_registry_before_recording() {
+        let (env, client, _admin) = setup();
+        let wallet = Address::generate(&env);
+        let registry_id = env.register_contract(None, LiveRegistry);
+        let registry = LiveRegistryClient::new(&env, &registry_id);
+        client.set_daily_limit(&wallet, &1000_i128, &17280_u32, &Some(registry_id));
+        assert_eq!(registry.calls(), 0);
+
+        client.record_spend(&wallet, &100_i128);
+        assert_eq!(registry.calls(), 1);
+        assert_eq!(client.get_daily_limit(&wallet).spent, 100);
+
+        client.record_spend(&wallet, &50_i128);
+        assert_eq!(registry.calls(), 2);
+        assert_eq!(client.get_daily_limit(&wallet).spent, 150);
+    }
+
+    /// Failure path (named): the registry check is fail-closed. A linked
+    /// registry that returns an error, or a deployed contract that is not a
+    /// registry at all, makes `record_spend` return `RegistryNotFound` without
+    /// debiting the wallet.
+    #[test]
+    fn test_record_spend_rejects_failing_or_spoofed_registry() {
+        let (env, client, _admin) = setup();
+        let offline = env.register_contract(None, OfflineRegistry);
+        let spoofed = env.register_contract(None, NotARegistry);
+
+        for registry_id in [offline, spoofed] {
+            let wallet = Address::generate(&env);
+            client.set_daily_limit(&wallet, &1000_i128, &17280_u32, &Some(registry_id));
+            assert_eq!(
+                client.try_record_spend(&wallet, &100_i128),
+                Err(Ok(MuxPolicyError::RegistryNotFound))
+            );
+            assert_eq!(client.get_daily_limit(&wallet).spent, 0);
+        }
+    }
 }
