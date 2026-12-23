@@ -2323,4 +2323,197 @@ mod tests {
         assert_eq!(client.get_accounts(&victim).len(), 0);
         assert_eq!(client.account_count(), u64::from(MAX_ACCOUNTS_PER_OWNER));
     }
+
+    // ── #1308: get_accounts documented behavior ──────────────────────────────
+
+    /// Holds `get_accounts` to its documented behavior: it returns every
+    /// account registered for the given owner (in registration order, and
+    /// only that owner's), returns an empty vec — never an error — for an
+    /// owner that has never deployed, requires no authorization, and does
+    /// **not** extend the instance storage TTL.
+    #[test]
+    fn test_get_accounts_documented_behavior() {
+        use soroban_sdk::testutils::{storage::Instance as _, Ledger as _};
+
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let other_owner = Address::generate(&env);
+        let first = Address::generate(&env);
+        let second = Address::generate(&env);
+        let other_account = Address::generate(&env);
+        client.deploy_account(&owner, &first);
+        client.deploy_account(&other_owner, &other_account);
+        client.deploy_account_with_metadata(
+            &owner,
+            &second,
+            &String::from_str(&env, "1.0.0"),
+            &String::from_str(&env, "d"),
+            &String::from_str(&env, "a"),
+        );
+
+        // Age instance storage below the extend threshold: a TTL-extending
+        // call would bump it back up to TTL_EXTEND_TO.
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        // All of the owner's accounts, from both deploy paths, in order.
+        assert_eq!(
+            client.get_accounts(&owner),
+            Vec::from_array(&env, [first, second])
+        );
+        assert!(env.auths().is_empty());
+        assert_eq!(
+            client.get_accounts(&other_owner),
+            Vec::from_array(&env, [other_account])
+        );
+
+        // A never-deployed owner gets an empty vec, not an error.
+        assert_eq!(
+            client.try_get_accounts(&Address::generate(&env)),
+            Ok(Ok(Vec::new(&env)))
+        );
+        assert!(env.auths().is_empty());
+
+        // None of the reads above extended the TTL.
+        assert_eq!(
+            env.as_contract(&client.address, || env.storage().instance().get_ttl()),
+            ttl_before
+        );
+    }
+
+    // ── #1306: upgrade documented behavior ───────────────────────────────────
+
+    /// Minimal valid Soroban WASM module (header plus a `contractenvmetav0`
+    /// custom section) so `upgrade` can be exercised with a real uploaded hash.
+    fn upload_minimal_wasm(env: &Env) -> BytesN<32> {
+        const HEADER: [u8; 11] = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x1e, 0x11,
+        ];
+        const META: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 0];
+        let mut wasm = soroban_sdk::Bytes::from_slice(env, &HEADER);
+        wasm.extend_from_slice(b"contractenvmetav0");
+        wasm.extend_from_slice(&META);
+        env.deployer().upload_contract_wasm(wasm)
+    }
+
+    /// Holds `upgrade` to its documented behavior on the success path: only
+    /// the stored admin authorizes it, the contract's WASM is replaced, the
+    /// instance storage (accounts, counts and metadata) is preserved across
+    /// the upgrade, and the instance storage TTL is extended.
+    #[test]
+    fn test_upgrade_documented_behavior() {
+        use soroban_sdk::testutils::{storage::Instance as _, Ledger as _};
+
+        let (env, client) = setup();
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+
+        let owner = Address::generate(&env);
+        let plain = Address::generate(&env);
+        let with_meta = Address::generate(&env);
+        client.deploy_account(&owner, &plain);
+        client.deploy_account_with_metadata(
+            &owner,
+            &with_meta,
+            &String::from_str(&env, "1.0.0"),
+            &String::from_str(&env, "desc"),
+            &String::from_str(&env, "mux-labs"),
+        );
+        let metadata = client.get_account_metadata(&owner, &with_meta);
+
+        // Age instance storage so the upgrade must extend its TTL.
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += TTL_EXTEND_TO - 1_000);
+        let ttl_before = env.as_contract(&client.address, || env.storage().instance().get_ttl());
+        assert!(ttl_before < TTL_THRESHOLD);
+
+        let wasm_hash = upload_minimal_wasm(&env);
+        assert_eq!(client.try_upgrade(&wasm_hash), Ok(Ok(())));
+
+        // Admin only: the stored admin, and nobody else, authorized it.
+        let auths = env.auths();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].0, admin);
+
+        // TTL extended.
+        assert_eq!(
+            env.as_contract(&client.address, || env.storage().instance().get_ttl()),
+            TTL_EXTEND_TO
+        );
+
+        // Instance storage is preserved across the upgrade.
+        env.as_contract(&client.address, || {
+            let storage = env.storage().instance();
+            assert_eq!(
+                storage.get::<_, Address>(&DataKey::Admin),
+                Some(admin.clone())
+            );
+            assert_eq!(
+                storage.get::<_, Vec<Address>>(&DataKey::Accounts(owner.clone())),
+                Some(Vec::from_array(&env, [plain.clone(), with_meta.clone()]))
+            );
+            assert_eq!(storage.get::<_, u64>(&DataKey::AccountCount), Some(2));
+            assert_eq!(
+                storage.get::<_, AccountMetadata>(&DataKey::Metadata(
+                    owner.clone(),
+                    with_meta.clone()
+                )),
+                Some(metadata.clone())
+            );
+        });
+
+        // The WASM was replaced: the uploaded module exports no entrypoints,
+        // so calls into the old interface no longer succeed.
+        assert!(client.try_get_accounts(&owner).is_err());
+    }
+
+    /// The documented failure paths of `upgrade`: a factory that was never
+    /// initialized fails closed with `NotInitialized` (even with a valid
+    /// hash and every auth mocked), and once initialized a signature from
+    /// anyone other than the admin is refused. Neither replaces the WASM.
+    #[test]
+    fn test_upgrade_documented_errors_leave_contract_unchanged() {
+        use soroban_sdk::{
+            testutils::{MockAuth, MockAuthInvoke},
+            IntoVal,
+        };
+
+        let (env, client) = setup();
+        let owner = Address::generate(&env);
+        let account = Address::generate(&env);
+        client.deploy_account(&owner, &account);
+        let wasm_hash = upload_minimal_wasm(&env);
+
+        assert_eq!(
+            client.try_upgrade(&wasm_hash),
+            Err(Ok(MuxAccountFactoryError::NotInitialized))
+        );
+        // Not upgraded: the factory still serves its own interface.
+        assert_eq!(
+            client.get_accounts(&owner),
+            Vec::from_array(&env, [account.clone()])
+        );
+
+        // Admin only: another address's signature is refused.
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let attacker = Address::generate(&env);
+        env.mock_auths(&[MockAuth {
+            address: &attacker,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "upgrade",
+                args: (wasm_hash.clone(),).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert!(client.try_upgrade(&wasm_hash).is_err());
+        assert_eq!(
+            client.get_accounts(&owner),
+            Vec::from_array(&env, [account])
+        );
+        assert_eq!(client.account_count(), 1);
+    }
 }
