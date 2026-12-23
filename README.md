@@ -566,3 +566,6 @@ Apache-2.0
 
 <!-- handsoff-issue-1374 -->
 - #1374: Hold require_session_key_cap in contracts/mux-account/src/lib.rs to its documented behavior
+
+<!-- handsoff-issue-1375 -->
+- #1375: Hold attack in contracts/mux-account/src/lib.rs to its documented behavior
