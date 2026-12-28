@@ -558,6 +558,12 @@ Apache-2.0
 <!-- handsoff-issue-1147 -->
 - #1147: Add a regression test for acquire_guard in contracts/mux-account/src/lib.rs
 
+<!-- handsoff-issue-1370 -->
+- #1370: Hold set_metadata in contracts/mux-account/src/lib.rs to its documented behavior
+
+<!-- handsoff-issue-1371 -->
+- #1371: Hold get_metadata in contracts/mux-account/src/lib.rs to its documented behavior
+
 <!-- handsoff-issue-1372 -->
 - #1372: Hold extend_ttl in contracts/mux-account/src/lib.rs to its documented behavior
 
